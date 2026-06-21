@@ -64,7 +64,7 @@ The following are intentionally out of scope for the proof of concept:
 
 ### 5.1 Agent
 
-An Agent is durable and survives worker container cleanup.
+An Agent is durable and survives worker container cleanup. In MVP, Agents do not have a lifecycle status field: an existing Agent is considered active, and deletion is a hard delete. Archive/unarchive and soft-delete states are deferred.
 
 Recommended ID format:
 
@@ -76,7 +76,6 @@ Agent metadata includes:
 
 - `id`
 - `name`
-- `status`: `ACTIVE`, `DELETED`, later maybe `ARCHIVED`
 - `repo.url`
 - `repo.startingRef`
 - `repo.currentBranch` once created/pushed
@@ -214,7 +213,7 @@ Cancelling a terminal run returns a conflict-style error.
 
 ### 6.6 Delete Agent
 
-For MVP, deleting an Agent permanently removes:
+For MVP, deleting an Agent is a hard delete that permanently removes:
 
 - Agent metadata.
 - Run metadata and events.
@@ -238,7 +237,7 @@ This is root-equivalent access to the host and must be documented clearly as sui
 
 ### 7.2 Worker container isolation
 
-- Each active Agent gets its own Docker container.
+- Each actively running Agent gets its own Docker container.
 - Parallel Agents run in parallel containers.
 - Runs on the same Agent reuse the same container when it is still alive.
 - A container is never shared across Agents.

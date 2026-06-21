@@ -102,7 +102,6 @@ Suggested schema:
 CREATE TABLE agents (
   id TEXT PRIMARY KEY,
   name TEXT,
-  status TEXT NOT NULL,
   repo_url TEXT NOT NULL,
   starting_ref TEXT NOT NULL,
   current_branch TEXT,
@@ -115,13 +114,12 @@ CREATE TABLE agents (
   container_idle_ttl_seconds INTEGER NOT NULL,
   latest_run_id TEXT,
   created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL,
-  deleted_at TEXT
+  updated_at TEXT NOT NULL
 );
 
 CREATE TABLE runs (
   id TEXT PRIMARY KEY,
-  agent_id TEXT NOT NULL REFERENCES agents(id),
+  agent_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
   status TEXT NOT NULL,
   prompt_text TEXT NOT NULL,
   result_text TEXT,
@@ -139,14 +137,14 @@ CREATE TABLE runs (
 
 CREATE TABLE run_events (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  run_id TEXT NOT NULL REFERENCES runs(id),
+  run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
   event_type TEXT NOT NULL,
   data_json TEXT NOT NULL,
   created_at TEXT NOT NULL
 );
 
 CREATE TABLE worker_containers (
-  agent_id TEXT PRIMARY KEY REFERENCES agents(id),
+  agent_id TEXT PRIMARY KEY REFERENCES agents(id) ON DELETE CASCADE,
   container_id TEXT NOT NULL,
   status TEXT NOT NULL,
   last_used_at TEXT NOT NULL,
@@ -192,7 +190,7 @@ POST   /v1/agents/:agentId/runs/:runId/cancel
 - `POST /runs` creates a follow-up Run only when no active run exists.
 - Busy Agent returns `409 agent_busy`.
 - `GET` endpoints return stored metadata.
-- `DELETE` marks/removes Agent records according to MVP delete semantics.
+- `DELETE` hard-deletes Agent records according to MVP delete semantics.
 
 ## Phase 4: Dockerize the control plane
 
@@ -499,8 +497,8 @@ git push -u origin HEAD
    - cancel active run if necessary,
    - stop/remove container,
    - delete session state,
-   - delete DB rows or mark deleted according to chosen implementation,
-   - remove associated worker metadata.
+   - hard-delete Agent, Run, Run Event, and worker metadata rows,
+   - do not use an Agent `status` or soft-delete marker for MVP.
 3. Add consistent error codes:
    - `agent_not_found`,
    - `run_not_found`,
@@ -511,7 +509,7 @@ git push -u origin HEAD
 
 ### Acceptance checks
 
-- Deleted Agent cannot accept new runs.
+- Deleted Agent returns `404 agent_not_found` and cannot accept new runs.
 - Deleted Agent state is cleaned up.
 - API errors are predictable and documented.
 
