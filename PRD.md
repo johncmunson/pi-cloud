@@ -338,20 +338,20 @@ Git finalization is handled by the bundled Pi Cloud core extension, not by the E
 
 ### 9.1 Control plane responsibilities
 
-Before the first run for an Agent:
+Before each run for an Agent:
 
 1. Create or reuse the worker container.
-2. Clone the configured repo.
-3. Checkout `startingRef`.
-4. Start Pi RPC in the repo directory.
-5. Load or initialize Pi session state.
-6. Write current run context to a known file such as:
+2. Clone the configured repo if the workspace is new or has expired.
+3. Checkout `startingRef` for the first run, or the Agent branch for a follow-up run.
+4. Start Pi RPC in the repo directory if it is not already running.
+5. Load or switch to the persisted Pi session state.
+6. Refresh current run context in a known file such as:
 
 ```txt
 /pi-cloud/control/current-run.json
 ```
 
-The current run context should include:
+The current run context should be rewritten before every run, including follow-up runs, because it contains run-specific fields. It should include:
 
 - `agentId`
 - `runId`
@@ -550,8 +550,8 @@ A successful MVP demo should show:
 7. Prompt is sent.
 8. SSE stream emits status, assistant text, tool activity, and terminal result.
 9. Pi Cloud extension creates a semantic branch, commits changes, and pushes to GitHub.
-10. `GET /runs/:runId` returns `FINISHED` with branch and commit metadata.
+10. `GET /v1/agents/:agentId/runs/:runId` returns `FINISHED` with branch and commit metadata.
 11. A follow-up run on the same Agent reuses the live container when TTL has not expired.
 12. After TTL expiration, the container is removed.
 13. A later follow-up run recreates a container, checks out the pushed branch, switches to persisted Pi session state, and continues.
-14. `DELETE /agents/:agentId` removes API state, session state, and containers.
+14. `DELETE /v1/agents/:agentId` removes API state, session state, and containers.
