@@ -5,7 +5,7 @@
    - RPC Mode: /home/johnc/.local/share/pnpm/global/5/.pnpm/@earendil-works+pi-coding-agent@0.79.9_ws@8.21.0_zod@4.3.6/node_modules/@earendil-works/pi-coding-agent/docs/rpc.md
    - Pi in Docker: /home/johnc/.local/share/pnpm/global/5/.pnpm/@earendil-works+pi-coding-agent@0.79.9_ws@8.21.0_zod@4.3.6/node_modules/@earendil-works/pi-coding-agent/docs/containerization.md
    - Other Pi Docs: /home/johnc/.local/share/pnpm/global/5/.pnpm/@earendil-works+pi-coding-agent@0.79.9_ws@8.21.0_zod@4.3.6/node_modules/@earendil-works/pi-coding-agent/docs/index.md
-3. Once you've grounded and oriented yourself, engage in a brainstorming session with me and help me refine the design that is proposed in this one-pager by asking clarifying questions. For each question, provide your recommendation. Use a markdown table when proposing questions that has three columns (#, Question, Recommendation).
+3. Once you've grounded and oriented yourself, engage in a brainstorming session with me and help me refine the design that is proposed in this one-pager by asking clarifying questions. For each question, provide your recommendation. Use a markdown table when proposing questions that has three columns (#, Question, Recommendation). Note: Your questioning should be focused on helping me refine the product shape and the product requirements right now. Let's try to avoid discussing technical implmentation details for the time being.
 
 The design in this document I think is a good start and it is directionally correct, but don't treat it as gospel. Nothing is set in stone at this point.
 
