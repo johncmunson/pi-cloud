@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+# Source this script to export variables from a Bash-compatible .env file.
+# Usage: source scripts/load-env path/to/.env
+
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+  printf 'load-env must be sourced to affect the current shell.\n' >&2
+  printf 'Usage: source %s path/to/.env\n' "$0" >&2
+  exit 1
+fi
+
+__load_env_main() {
+  if [[ "$#" -ne 1 || "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
+    printf 'Usage: source scripts/load-env path/to/.env\n' >&2
+    return 2
+  fi
+
+  local envfile="$1"
+
+  if [[ ! -f "$envfile" ]]; then
+    printf 'load-env: file not found: %s\n' "$envfile" >&2
+    return 1
+  fi
+
+  if [[ ! -r "$envfile" ]]; then
+    printf 'load-env: file is not readable: %s\n' "$envfile" >&2
+    return 1
+  fi
+
+  local had_allexport=0
+  case "$-" in
+    *a*) had_allexport=1 ;;
+    *) set -a ;;
+  esac
+
+  # shellcheck disable=SC1090
+  source "$envfile"
+  local status=$?
+
+  if [[ "$had_allexport" -eq 0 ]]; then
+    set +a
+  fi
+
+  return "$status"
+}
+
+__load_env_return() {
+  local status="$1"
+  unset -f __load_env_main __load_env_return
+  return "$status"
+}
+
+__load_env_main "$@"
+__load_env_return "$?"

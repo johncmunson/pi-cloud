@@ -1,0 +1,43 @@
+{
+  "name": "pi-cloud-control-plane",
+  "version": "0.1.0",
+  "description": "Self-hosted Pi Cloud control plane MVP",
+  "type": "module",
+  "private": true,
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "build": "tsc -p tsconfig.build.json",
+    "build:control-plane-image": "docker build -t pi-cloud-control-plane:latest .",
+    "build:worker": "docker build -f worker-image/Dockerfile -t pi-cloud-worker:latest worker-image",
+    "build:images": "npm run build:control-plane-image && npm run build:worker",
+    "start": "node dist/index.js",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint .",
+    "test": "vitest run",
+    "test:unit": "vitest run tests/unit",
+    "test:integration": "vitest run tests/integration",
+    "test:e2e": "node --env-file-if-exists=.env.e2e ./node_modules/vitest/vitest.mjs run tests/e2e",
+    "check": "npm run typecheck && npm run lint && npm run test"
+  },
+  "dependencies": {
+    "dockerode": "^5.0.0",
+    "drizzle-orm": "^0.45.2",
+    "express": "^5.1.0",
+    "pino": "^10.1.0"
+  },
+  "devDependencies": {
+    "@emnapi/core": "^1.11.1",
+    "@emnapi/runtime": "^1.11.1",
+    "@types/dockerode": "^4.0.1",
+    "@types/express": "^5.0.6",
+    "@types/node": "^24.10.1",
+    "eslint": "^9.39.1",
+    "tsx": "^4.20.6",
+    "typescript": "^5.9.3",
+    "typescript-eslint": "^8.48.0",
+    "vitest": "^4.0.15"
+  }
+}

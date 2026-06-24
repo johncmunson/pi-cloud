@@ -1,0 +1,43 @@
+services:
+  pi-cloud:
+    build:
+      context: .
+      target: runtime
+    image: ${PI_CLOUD_CONTROL_PLANE_IMAGE:-pi-cloud-control-plane:latest}
+    restart: unless-stopped
+    ports:
+      - "${PI_CLOUD_HTTP_PORT:-3000}:3000"
+    environment:
+      PI_CLOUD_API_TOKEN: ${PI_CLOUD_API_TOKEN:?set PI_CLOUD_API_TOKEN}
+      PI_CLOUD_ENCRYPTION_KEY: ${PI_CLOUD_ENCRYPTION_KEY:?set PI_CLOUD_ENCRYPTION_KEY}
+      PI_CLOUD_DATA_DIR: ${PI_CLOUD_DATA_DIR:-/var/lib/pi-cloud}
+      PI_CLOUD_HOST: 0.0.0.0
+      PI_CLOUD_PORT: 3000
+      PI_CLOUD_LOG_LEVEL: ${PI_CLOUD_LOG_LEVEL:-info}
+      PI_CLOUD_WORKER_IMAGE: ${PI_CLOUD_WORKER_IMAGE:-pi-cloud-worker:latest}
+      PI_CLOUD_GIT_AUTHOR_NAME: ${PI_CLOUD_GIT_AUTHOR_NAME:-pi-cloud[bot]}
+      PI_CLOUD_GIT_AUTHOR_EMAIL: ${PI_CLOUD_GIT_AUTHOR_EMAIL:-pi-cloud@users.noreply.github.com}
+      PI_CLOUD_CONTAINER_IDLE_TTL_SECONDS: ${PI_CLOUD_CONTAINER_IDLE_TTL_SECONDS:-14400}
+      PI_CLOUD_RUN_TIMEOUT_SECONDS: ${PI_CLOUD_RUN_TIMEOUT_SECONDS:-7200}
+    volumes:
+      - ${PI_CLOUD_HOST_DATA_DIR:-/var/lib/pi-cloud}:${PI_CLOUD_DATA_DIR:-/var/lib/pi-cloud}
+      - /var/run/docker.sock:/var/run/docker.sock
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:3000/healthz').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  pi-cloud-worker-image:
+    profiles:
+      - build-worker
+    build:
+      context: ./worker-image
+      dockerfile: Dockerfile
+    image: ${PI_CLOUD_WORKER_IMAGE:-pi-cloud-worker:latest}
+    command: ["true"]
