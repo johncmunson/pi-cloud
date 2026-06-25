@@ -1,0 +1,1063 @@
+openapi: 3.1.0
+info:
+  title: Pi Cloud MVP API
+  version: 0.1.0
+  description: |
+    OpenAPI specification for the Pi Cloud MVP API described in the human-authored design docs.
+
+    Pi Cloud is an API-only, self-hosted control plane for durable Pi Agents and disposable
+    Docker worker containers. `/v1/*` endpoints require a static bearer token. `/healthz` is
+    intentionally unauthenticated.
+servers:
+  - url: /
+security:
+  - BearerAuth: []
+tags:
+  - name: Health
+  - name: Agents
+  - name: Runs
+  - name: Streaming
+paths:
+  /healthz:
+    get:
+      tags: [Health]
+      operationId: getHealthz
+      summary: Health check
+      description: Unauthenticated health check for the control plane.
+      security: []
+      responses:
+        '200':
+          description: Control plane is healthy enough to serve requests.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthResponse'
+              examples:
+                ok:
+                  value:
+                    status: ok
+
+  /v1/agents:
+    post:
+      tags: [Agents]
+      operationId: createAgent
+      summary: Create an Agent and its initial Run
+      description: |
+        Creates a durable Agent plus its initial Run. The control plane performs cheap request
+        validation, persists the Agent and Run, and returns quickly while background work continues.
+
+        If `model` is omitted, the server must have a configured global default model. Agent model,
+        runtime configuration, branch configuration, and env vars are immutable for the Agent lifetime.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateAgentRequest'
+            examples:
+              basic:
+                value:
+                  name: Implement retries
+                  repo:
+                    url: https://github.com/example/widgets
+                    startingRef: main
+                  prompt:
+                    text: Add retry handling to the GitHub client.
+                  model: claude-sonnet-4
+                  envVars:
+                    GITHUB_TOKEN: ghp_example
+                  setupCommand: pnpm install
+      responses:
+        '201':
+          description: Agent and initial Run were created. The Run is usually `CREATING` or `RUNNING`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreateAgentResponse'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/UnauthorizedError'
+        '409':
+          description: Conflict, such as an explicitly requested branch conflict discovered early.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+              examples:
+                branch_conflict:
+                  value:
+                    code: branch_conflict
+                    message: Explicit branch name already exists
+                    phase: branch_preparation
+                    retryable: false
+        default:
+          $ref: '#/components/responses/DefaultError'
+
+    get:
+      tags: [Agents]
+      operationId: listAgents
+      summary: List Agents
+      description: Returns all Agents newest-first. MVP list endpoints are not paginated.
+      responses:
+        '200':
+          description: Newest-first Agent array.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Agent'
+        '401':
+          $ref: '#/components/responses/UnauthorizedError'
+        default:
+          $ref: '#/components/responses/DefaultError'
+
+  /v1/agents/{agentId}:
+    parameters:
+      - $ref: '#/components/parameters/AgentId'
+    get:
+      tags: [Agents]
+      operationId: getAgent
+      summary: Get an Agent
+      description: Returns Agent metadata. Env var values are never returned; only names are exposed.
+      responses:
+        '200':
+          description: Agent metadata.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Agent'
+        '401':
+          $ref: '#/components/responses/UnauthorizedError'
+        '404':
+          $ref: '#/components/responses/AgentNotFoundError'
+        default:
+          $ref: '#/components/responses/DefaultError'
+
+    delete:
+      tags: [Agents]
+      operationId: deleteAgent
+      summary: Hard-delete an Agent
+      description: |
+        Hard-deletes the Agent and its local durable state best-effort: DB rows, session/control dirs,
+        encrypted env material, and any current/last worker container. Remote GitHub branches and
+        commits are never deleted. Deleting during an active Run is allowed and stops work best-effort.
+      responses:
+        '204':
+          description: Agent deletion accepted/completed. No response body.
+        '401':
+          $ref: '#/components/responses/UnauthorizedError'
+        '404':
+          $ref: '#/components/responses/AgentNotFoundError'
+        default:
+          $ref: '#/components/responses/DefaultError'
+
+  /v1/agents/{agentId}/runs:
+    parameters:
+      - $ref: '#/components/parameters/AgentId'
+    post:
+      tags: [Runs]
+      operationId: createRun
+      summary: Create a follow-up Run
+      description: |
+        Creates a follow-up Run on an existing Agent. Only `prompt.text` is accepted. Follow-up Runs
+        cannot override model, branch, runtime config, or env vars. If another Run is active for the
+        Agent, the API returns `409 agent_busy`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateRunRequest'
+            examples:
+              follow_up:
+                value:
+                  prompt:
+                    text: Now add tests for the retry handling.
+      responses:
+        '201':
+          description: Follow-up Run was created and background work will continue.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreateRunResponse'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/UnauthorizedError'
+        '404':
+          $ref: '#/components/responses/AgentNotFoundError'
+        '409':
+          $ref: '#/components/responses/AgentBusyError'
+        default:
+          $ref: '#/components/responses/DefaultError'
+
+    get:
+      tags: [Runs]
+      operationId: listRuns
+      summary: List Runs for an Agent
+      description: Returns Runs for the Agent newest-first. Original prompts are omitted or truncated in list responses.
+      responses:
+        '200':
+          description: Newest-first Run summary array.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/RunSummary'
+        '401':
+          $ref: '#/components/responses/UnauthorizedError'
+        '404':
+          $ref: '#/components/responses/AgentNotFoundError'
+        default:
+          $ref: '#/components/responses/DefaultError'
+
+  /v1/agents/{agentId}/runs/{runId}:
+    parameters:
+      - $ref: '#/components/parameters/AgentId'
+      - $ref: '#/components/parameters/RunId'
+    get:
+      tags: [Runs]
+      operationId: getRun
+      summary: Get a Run
+      description: Returns full Run metadata, including the original prompt and terminal result/error when available.
+      responses:
+        '200':
+          description: Run metadata.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Run'
+        '401':
+          $ref: '#/components/responses/UnauthorizedError'
+        '404':
+          $ref: '#/components/responses/RunNotFoundError'
+        default:
+          $ref: '#/components/responses/DefaultError'
+
+  /v1/agents/{agentId}/runs/{runId}/stream:
+    parameters:
+      - $ref: '#/components/parameters/AgentId'
+      - $ref: '#/components/parameters/RunId'
+    get:
+      tags: [Streaming]
+      operationId: streamRun
+      summary: Stream or replay Run events
+      description: |
+        Server-Sent Events stream for a Run. Streams are observational: disconnecting does not cancel
+        the Run. Events are persisted and replayable. Connecting after terminal completion replays
+        persisted events and then emits `done` behavior.
+
+        `id:` is the per-Run monotonic sequence ID. `Last-Event-ID` resumes from the next event for
+        this Run. If the supplied ID is invalid or belongs to another Run, the API returns
+        `400 invalid_last_event_id`.
+
+        MVP event names are `status`, `assistant`, `thinking`, `tool_call`, `result`, `error`, `done`,
+        and `heartbeat`. `thinking` is configurable and off by default. `heartbeat` is generated for
+        live clients and is not persisted.
+      parameters:
+        - $ref: '#/components/parameters/LastEventId'
+      responses:
+        '200':
+          description: SSE stream/replay for the Run.
+          content:
+            text/event-stream:
+              schema:
+                type: string
+                description: |
+                  Server-Sent Events formatted as lines of `id:`, `event:`, and JSON `data:`.
+                  Example:
+
+                  id: 1
+                  event: status
+                  data: {"status":"RUNNING","phase":"cloning"}
+
+                  id: 2
+                  event: assistant
+                  data: {"text":"I will inspect the retry code."}
+
+                  id: 3
+                  event: result
+                  data: {"status":"FINISHED","noChanges":false,"commit":{"sha":"0123456789abcdef0123456789abcdef01234567"}}
+
+                  id: 4
+                  event: done
+                  data: {"runId":"run-abc123","status":"FINISHED"}
+        '400':
+          $ref: '#/components/responses/InvalidLastEventIdError'
+        '401':
+          $ref: '#/components/responses/UnauthorizedError'
+        '404':
+          $ref: '#/components/responses/RunNotFoundError'
+        default:
+          $ref: '#/components/responses/DefaultError'
+
+  /v1/agents/{agentId}/runs/{runId}/cancel:
+    parameters:
+      - $ref: '#/components/parameters/AgentId'
+      - $ref: '#/components/parameters/RunId'
+    post:
+      tags: [Runs]
+      operationId: cancelRun
+      summary: Cancel a Run
+      description: |
+        Requests cancellation of an active Run before Git finalization has started. Cancellation writes
+        a stop control file, aborts Pi RPC, skips commit/push, and transitions the Run to `CANCELLED`.
+        If finalization has already started, cancellation is rejected with `409 run_not_cancellable`.
+      responses:
+        '202':
+          description: Cancellation accepted. The returned Run may already be terminal `CANCELLED`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CancelRunResponse'
+        '401':
+          $ref: '#/components/responses/UnauthorizedError'
+        '404':
+          $ref: '#/components/responses/RunNotFoundError'
+        '409':
+          $ref: '#/components/responses/RunNotCancellableError'
+        default:
+          $ref: '#/components/responses/DefaultError'
+
+components:
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: static-token
+      description: Static bearer token configured with `PI_CLOUD_API_TOKEN`.
+
+  parameters:
+    AgentId:
+      name: agentId
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/AgentId'
+    RunId:
+      name: runId
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/RunId'
+    LastEventId:
+      name: Last-Event-ID
+      in: header
+      required: false
+      description: Per-Run SSE sequence ID. When present, replay starts after this event.
+      schema:
+        type: string
+        pattern: '^\\d+$'
+
+  responses:
+    UnauthorizedError:
+      description: Missing or invalid bearer token.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ApiError'
+          examples:
+            unauthorized:
+              value:
+                code: unauthorized
+                message: Missing or invalid bearer token
+                retryable: false
+    ValidationError:
+      description: Request validation failed.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ApiError'
+          examples:
+            invalid_repo_url:
+              value:
+                code: invalid_repo_url
+                message: repo.url must be an HTTPS GitHub URL without userinfo
+                phase: validation
+                retryable: false
+            validation_failed:
+              value:
+                code: validation_failed
+                message: Request body failed validation
+                phase: validation
+                retryable: false
+    AgentNotFoundError:
+      description: Agent was not found.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ApiError'
+          examples:
+            agent_not_found:
+              value:
+                code: agent_not_found
+                message: Agent not found
+                retryable: false
+    RunNotFoundError:
+      description: Run was not found for the specified Agent.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ApiError'
+          examples:
+            run_not_found:
+              value:
+                code: run_not_found
+                message: Run not found
+                retryable: false
+    AgentBusyError:
+      description: Agent already has an active Run.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ApiError'
+          examples:
+            agent_busy:
+              value:
+                code: agent_busy
+                message: Agent already has an active run
+                phase: agent
+                retryable: true
+    RunNotCancellableError:
+      description: Run is terminal or has already started Git finalization.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ApiError'
+          examples:
+            run_not_cancellable:
+              value:
+                code: run_not_cancellable
+                message: Run cannot be cancelled after finalization has started
+                phase: git_finalization
+                retryable: false
+    InvalidLastEventIdError:
+      description: Last-Event-ID is malformed or does not belong to this Run.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ApiError'
+          examples:
+            invalid_last_event_id:
+              value:
+                code: invalid_last_event_id
+                message: Last-Event-ID is invalid for this run
+                phase: stream
+                retryable: false
+    DefaultError:
+      description: Unexpected or structured service error.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ApiError'
+
+  schemas:
+    AgentId:
+      type: string
+      pattern: '^agent-[A-Za-z0-9_-]+$'
+      example: agent-abc123
+
+    RunId:
+      type: string
+      pattern: '^run-[A-Za-z0-9_-]+$'
+      example: run-def456
+
+    Timestamp:
+      type: string
+      format: date-time
+      example: '2026-06-23T12:00:00.000Z'
+
+    HealthResponse:
+      type: object
+      required: [status]
+      additionalProperties: false
+      properties:
+        status:
+          type: string
+          enum: [ok]
+
+    RunStatus:
+      type: string
+      enum: [CREATING, RUNNING, FINISHED, ERROR, CANCELLED]
+      description: Durable Run status. Detailed progress is represented by stream phases, not durable statuses.
+
+    Phase:
+      type: string
+      description: Non-durable progress/failure phase emitted in events and errors.
+      enum:
+        - validation
+        - agent
+        - worker_startup
+        - cloning
+        - setup
+        - starting_pi
+        - branch_preparation
+        - agent_execution
+        - git_finalization
+        - cleanup
+        - stream
+        - timeout
+        - cancellation
+        - restart
+        - rpc
+        - lifecycle
+        - git
+        - worker
+
+    Prompt:
+      type: object
+      required: [text]
+      additionalProperties: false
+      properties:
+        text:
+          type: string
+          minLength: 1
+          description: Prompt text for Pi. Prompt images and plan mode are out of scope for MVP.
+
+    RepoInput:
+      type: object
+      required: [url]
+      additionalProperties: false
+      properties:
+        url:
+          type: string
+          format: uri
+          pattern: '^https://github\\.com/[^/@?#]+/[^/@?#]+/?$'
+          description: HTTPS GitHub repository URL. Non-GitHub, non-HTTPS, and userinfo URLs are rejected.
+          example: https://github.com/example/widgets
+        startingRef:
+          type: string
+          minLength: 1
+          description: Optional branch, tag, or commit-ish. If omitted, the repo default branch is resolved during preparation.
+          example: main
+
+    RepoMetadata:
+      type: object
+      required: [url]
+      additionalProperties: false
+      properties:
+        url:
+          type: string
+          format: uri
+          example: https://github.com/example/widgets
+        startingRef:
+          type: [string, 'null']
+          description: User-provided starting ref, if any.
+          example: main
+        resolvedStartingRef:
+          type: [string, 'null']
+          description: Resolved starting ref/default branch once known.
+          example: main
+        baseCommit:
+          type: [string, 'null']
+          description: Resolved base commit used to reconstruct cold follow-ups.
+          pattern: '^[0-9a-fA-F]{40}$'
+          example: 0123456789abcdef0123456789abcdef01234567
+
+    EnvVars:
+      type: object
+      description: Agent-scoped immutable environment variables. Values are encrypted at rest and never returned by the API.
+      propertyNames:
+        pattern: '^[A-Za-z_][A-Za-z0-9_]*$'
+      additionalProperties:
+        type: string
+      example:
+        GITHUB_TOKEN: ghp_example
+        NODE_ENV: test
+
+    ResourceLimits:
+      type: object
+      additionalProperties: false
+      description: Optional per-Agent resource overrides, accepted only within globally configured bounds.
+      properties:
+        cpus:
+          type: number
+          exclusiveMinimum: 0
+          description: CPU limit. Default is 2.
+          example: 2
+        memoryMiB:
+          type: integer
+          minimum: 1
+          description: Memory limit in MiB. Default is 4096 MiB.
+          example: 4096
+        pids:
+          type: integer
+          minimum: 1
+          description: PID limit. Default is 1024.
+          example: 1024
+        runTimeoutSeconds:
+          type: integer
+          minimum: 1
+          description: Single Run timeout covering setup, agent work, and finalization. Default is 7200 seconds.
+          example: 7200
+        containerIdleTtlSeconds:
+          type: integer
+          minimum: 0
+          description: Hot worker idle TTL after a healthy terminal Run. Default is 14400 seconds. `0` removes immediately.
+          example: 14400
+
+    Model:
+      description: Frozen Pi model configuration for the Agent. A simple model ID string is sufficient for MVP; servers may also expose structured Pi-native config.
+      oneOf:
+        - type: string
+          minLength: 1
+          example: claude-sonnet-4
+        - $ref: '#/components/schemas/ModelConfigObject'
+
+    ModelConfigObject:
+      type: object
+      required: [id]
+      properties:
+        id:
+          type: string
+          minLength: 1
+          example: claude-sonnet-4
+        provider:
+          type: string
+          example: anthropic
+        options:
+          type: object
+          additionalProperties: true
+      additionalProperties: true
+
+    RuntimeConfig:
+      type: object
+      additionalProperties: false
+      properties:
+        setupCommand:
+          type: [string, 'null']
+          description: Agent-scoped setup command run once per cold container after branch prep.
+          example: pnpm install
+        workerImage:
+          type: [string, 'null']
+          description: Worker image derived from the default Pi Cloud worker image.
+          example: ghcr.io/example/pi-cloud-worker:latest
+        resourceLimits:
+          $ref: '#/components/schemas/ResourceLimits'
+
+    BranchMetadata:
+      type: object
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          description: Working branch name. Explicit branch names are used exactly as provided.
+          example: pi/retry-handling-a1b2c3
+        explicit:
+          type: boolean
+          description: Whether the client supplied this branch name.
+          example: false
+        baseCommit:
+          type: [string, 'null']
+          pattern: '^[0-9a-fA-F]{40}$'
+          description: Base commit for the branch lineage.
+          example: 0123456789abcdef0123456789abcdef01234567
+        startingRef:
+          type: [string, 'null']
+          description: Requested starting ref.
+          example: main
+        resolvedStartingRef:
+          type: [string, 'null']
+          description: Resolved starting ref/default branch.
+          example: main
+        remoteExists:
+          type: [boolean, 'null']
+          description: Whether the working branch exists on the remote, when known.
+        createdAt:
+          allOf:
+            - $ref: '#/components/schemas/Timestamp'
+          description: When branch metadata was produced, if known.
+
+    WorkerState:
+      type: object
+      additionalProperties: false
+      required: [state]
+      properties:
+        state:
+          type: string
+          enum: [none, starting, hot, cold, removing, removed, error]
+          description: Current/last worker state from the control plane perspective.
+        containerId:
+          type: [string, 'null']
+          description: Docker container ID when known. Containers are Agent-scoped and may be reused across Runs.
+        image:
+          type: [string, 'null']
+          description: Worker image used by the current/last worker.
+        idleExpiresAt:
+          type: [string, 'null']
+          format: date-time
+          description: When a retained hot worker becomes eligible for cleanup.
+        coldStart:
+          type: [boolean, 'null']
+          description: Whether the current/last Run used a cold worker.
+
+    CreateAgentRequest:
+      type: object
+      required: [prompt, repo]
+      additionalProperties: false
+      properties:
+        prompt:
+          $ref: '#/components/schemas/Prompt'
+        repo:
+          $ref: '#/components/schemas/RepoInput'
+        name:
+          type: string
+          minLength: 1
+          description: Optional human-readable Agent name.
+          example: Retry work
+        model:
+          $ref: '#/components/schemas/Model'
+        branchName:
+          type: string
+          minLength: 1
+          description: Optional explicit branch name. Used exactly as provided; conflicts fail clearly.
+          example: pi/retry-work
+        envVars:
+          $ref: '#/components/schemas/EnvVars'
+        setupCommand:
+          type: string
+          minLength: 1
+          description: Optional setup command run on each cold container.
+          example: pnpm install
+        workerImage:
+          type: string
+          minLength: 1
+          description: Optional custom worker image derived from the default worker image.
+        resourceLimits:
+          $ref: '#/components/schemas/ResourceLimits'
+
+    CreateAgentResponse:
+      type: object
+      required: [agent, run]
+      additionalProperties: false
+      properties:
+        agent:
+          $ref: '#/components/schemas/Agent'
+        run:
+          $ref: '#/components/schemas/Run'
+
+    Agent:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - createdAt
+        - updatedAt
+        - repo
+        - model
+        - envVarNames
+        - runtime
+        - worker
+      properties:
+        id:
+          $ref: '#/components/schemas/AgentId'
+        name:
+          type: [string, 'null']
+          example: Retry work
+        createdAt:
+          $ref: '#/components/schemas/Timestamp'
+        updatedAt:
+          $ref: '#/components/schemas/Timestamp'
+        repo:
+          $ref: '#/components/schemas/RepoMetadata'
+        model:
+          $ref: '#/components/schemas/Model'
+        branch:
+          anyOf:
+            - $ref: '#/components/schemas/BranchMetadata'
+            - type: 'null'
+          description: Branch lineage metadata. May be null before branch preparation completes for auto-generated branches.
+        envVarNames:
+          type: array
+          description: Names of Agent-scoped env vars. Values are never returned.
+          items:
+            type: string
+          example: [GITHUB_TOKEN, NODE_ENV]
+        runtime:
+          $ref: '#/components/schemas/RuntimeConfig'
+        worker:
+          $ref: '#/components/schemas/WorkerState'
+        latestRun:
+          anyOf:
+            - $ref: '#/components/schemas/RunSummary'
+            - type: 'null'
+
+    CreateRunRequest:
+      type: object
+      required: [prompt]
+      additionalProperties: false
+      properties:
+        prompt:
+          $ref: '#/components/schemas/Prompt'
+
+    CreateRunResponse:
+      type: object
+      required: [run]
+      additionalProperties: false
+      properties:
+        run:
+          $ref: '#/components/schemas/Run'
+
+    CancelRunResponse:
+      type: object
+      required: [run]
+      additionalProperties: false
+      properties:
+        run:
+          $ref: '#/components/schemas/Run'
+
+    RunSummary:
+      type: object
+      additionalProperties: false
+      required: [id, agentId, status, createdAt, updatedAt]
+      properties:
+        id:
+          $ref: '#/components/schemas/RunId'
+        agentId:
+          $ref: '#/components/schemas/AgentId'
+        status:
+          $ref: '#/components/schemas/RunStatus'
+        createdAt:
+          $ref: '#/components/schemas/Timestamp'
+        updatedAt:
+          $ref: '#/components/schemas/Timestamp'
+        startedAt:
+          type: [string, 'null']
+          format: date-time
+        finishedAt:
+          type: [string, 'null']
+          format: date-time
+        promptPreview:
+          type: [string, 'null']
+          description: Optional truncated prompt preview for list/latest responses.
+        branch:
+          anyOf:
+            - $ref: '#/components/schemas/BranchMetadata'
+            - type: 'null'
+        result:
+          anyOf:
+            - $ref: '#/components/schemas/RunResult'
+            - type: 'null'
+        error:
+          anyOf:
+            - $ref: '#/components/schemas/ApiError'
+            - type: 'null'
+
+    Run:
+      type: object
+      additionalProperties: false
+      required: [id, agentId, status, createdAt, updatedAt, prompt]
+      properties:
+        id:
+          $ref: '#/components/schemas/RunId'
+        agentId:
+          $ref: '#/components/schemas/AgentId'
+        status:
+          $ref: '#/components/schemas/RunStatus'
+        createdAt:
+          $ref: '#/components/schemas/Timestamp'
+        updatedAt:
+          $ref: '#/components/schemas/Timestamp'
+        startedAt:
+          type: [string, 'null']
+          format: date-time
+        finishedAt:
+          type: [string, 'null']
+          format: date-time
+        prompt:
+          $ref: '#/components/schemas/Prompt'
+        promptPreview:
+          type: [string, 'null']
+          description: Optional truncated prompt preview for list/latest responses.
+        branch:
+          anyOf:
+            - $ref: '#/components/schemas/BranchMetadata'
+            - type: 'null'
+        result:
+          anyOf:
+            - $ref: '#/components/schemas/RunResult'
+            - type: 'null'
+        error:
+          anyOf:
+            - $ref: '#/components/schemas/ApiError'
+            - type: 'null'
+        sessionPath:
+          type: [string, 'null']
+          description: Active Pi session path relative to the Agent session root, if known.
+          example: sessions/2026-06-23/session.jsonl
+
+    RunResult:
+      type: object
+      additionalProperties: false
+      required: [status]
+      properties:
+        status:
+          $ref: '#/components/schemas/RunStatus'
+        noChanges:
+          type: [boolean, 'null']
+          description: True for successful no-change Runs. No commit SHA is present when true.
+        branch:
+          anyOf:
+            - $ref: '#/components/schemas/BranchMetadata'
+            - type: 'null'
+        commit:
+          anyOf:
+            - $ref: '#/components/schemas/CommitMetadata'
+            - type: 'null'
+        push:
+          anyOf:
+            - $ref: '#/components/schemas/PushMetadata'
+            - type: 'null'
+        finalAssistantText:
+          type: [string, 'null']
+          description: Final assistant text for terminal Runs, if available.
+        error:
+          anyOf:
+            - $ref: '#/components/schemas/ApiError'
+            - type: 'null'
+        gitUncertainty:
+          type: [string, 'null']
+          description: Diagnostic text for timeout/error during finalization when Git state may be uncertain.
+
+    CommitMetadata:
+      type: object
+      additionalProperties: false
+      required: [sha]
+      properties:
+        sha:
+          type: string
+          pattern: '^[0-9a-fA-F]{40}$'
+          example: 0123456789abcdef0123456789abcdef01234567
+        message:
+          type: [string, 'null']
+          description: Commit message, if exposed.
+
+    PushMetadata:
+      type: object
+      additionalProperties: false
+      properties:
+        remote:
+          type: string
+          default: origin
+        branch:
+          type: string
+          example: pi/retry-handling-a1b2c3
+        pushedAt:
+          $ref: '#/components/schemas/Timestamp'
+        url:
+          type: [string, 'null']
+          format: uri
+          description: Remote branch or commit URL, if provided.
+
+    ApiError:
+      type: object
+      additionalProperties: false
+      required: [code, message]
+      properties:
+        code:
+          type: string
+          minLength: 1
+          description: Stable machine-readable error code.
+          examples:
+            - agent_busy
+            - run_timeout
+            - control_plane_restarted
+            - worker_missing_lifecycle_extension
+        message:
+          type: string
+        phase:
+          anyOf:
+            - $ref: '#/components/schemas/Phase'
+            - type: 'null'
+        retryable:
+          type: [boolean, 'null']
+
+    StreamEventName:
+      type: string
+      enum: [status, assistant, thinking, tool_call, result, error, done, heartbeat]
+
+    PersistedStreamEvent:
+      type: object
+      additionalProperties: false
+      required: [id, runId, event, data, createdAt]
+      description: Internal/persisted representation of a simplified stream event. SSE encodes these as `id`, `event`, and JSON `data` lines.
+      properties:
+        id:
+          type: integer
+          minimum: 1
+          description: Monotonic per-Run sequence ID.
+        runId:
+          $ref: '#/components/schemas/RunId'
+        event:
+          $ref: '#/components/schemas/StreamEventName'
+        data:
+          oneOf:
+            - $ref: '#/components/schemas/StatusEventData'
+            - $ref: '#/components/schemas/TextDeltaEventData'
+            - $ref: '#/components/schemas/ToolCallEventData'
+            - $ref: '#/components/schemas/RunResult'
+            - $ref: '#/components/schemas/ApiError'
+            - $ref: '#/components/schemas/DoneEventData'
+            - $ref: '#/components/schemas/HeartbeatEventData'
+        createdAt:
+          $ref: '#/components/schemas/Timestamp'
+
+    StatusEventData:
+      type: object
+      additionalProperties: false
+      required: [status]
+      properties:
+        status:
+          $ref: '#/components/schemas/RunStatus'
+        phase:
+          anyOf:
+            - $ref: '#/components/schemas/Phase'
+            - type: 'null'
+          description: Optional non-durable progress phase, e.g. cloning, setup, agent_execution, git_finalization.
+        message:
+          type: [string, 'null']
+
+    TextDeltaEventData:
+      type: object
+      additionalProperties: false
+      required: [text]
+      properties:
+        text:
+          type: string
+          description: Text delta for `assistant` or `thinking` events.
+
+    ToolCallEventData:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          type: [string, 'null']
+        name:
+          type: [string, 'null']
+        status:
+          type: [string, 'null']
+          enum: [started, running, completed, failed, null]
+        input:
+          description: Tool input, redacted where necessary.
+        output:
+          description: Tool output, redacted where necessary.
+
+    DoneEventData:
+      type: object
+      additionalProperties: false
+      required: [runId, status]
+      properties:
+        runId:
+          $ref: '#/components/schemas/RunId'
+        status:
+          $ref: '#/components/schemas/RunStatus'
+
+    HeartbeatEventData:
+      type: object
+      additionalProperties: false
+      properties:
+        ts:
+          $ref: '#/components/schemas/Timestamp'
