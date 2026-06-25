@@ -205,7 +205,7 @@ Requirements:
 
 - Streams are observational; Runs continue even if no client is connected.
 - Streams are replayable from persisted events.
-- `GET /stream` after terminal completion should replay the Run and then emit `done`.
+- `GET /v1/agents/:agentId/runs/:runId/stream` after terminal completion should replay the Run and then emit `done`.
 - `status` events include durable status and optional phase, for example `{ status: "RUNNING", phase: "cloning" }`.
 - `thinking` should be configurable and off by default.
 - Raw Pi events may be persisted for debugging/replay, but the public stream should expose simplified events.
@@ -266,7 +266,7 @@ Agent and Run responses should expose enough metadata for debuggability without 
 - hot/cold workspace/container state,
 - env var names only, never values,
 - final assistant text for terminal Runs,
-- original prompt on `GET /runs/:runId`, omitted or truncated in list responses,
+- original prompt on `GET /v1/agents/:agentId/runs/:runId`, omitted or truncated in list responses,
 - `noChanges`, commit SHA, push metadata,
 - structured error object when applicable.
 
