@@ -97,7 +97,7 @@ If `PI_CLOUD_DEFAULT_MODEL` is not set, every Agent creation request must includ
 
 GitHub auth can use a server-wide token passed to the control plane as `PI_CLOUD_GITHUB_TOKEN` or a per-Agent token passed as `envVars.GITHUB_TOKEN`; the per-Agent token takes precedence.
 
-Current `compose.yaml` explicitly lists the environment variables passed into the container. Server-supported optional vars such as `PI_CLOUD_DEFAULT_MODEL` and `PI_CLOUD_GITHUB_TOKEN` must be added to `compose.yaml` or a Compose override before they are available to the control plane under Docker Compose.
+`compose.yaml` explicitly lists the supported Pi Cloud app configuration variables passed into the container. Optional pass-through values such as `PI_CLOUD_DEFAULT_MODEL`, `PI_CLOUD_GITHUB_TOKEN`, thinking/raw-event flags, and worker resource limits can be set in `.env`; when they are omitted, they remain unset in the container and the application defaults apply.
 
 ## Smoke-test the deployment
 

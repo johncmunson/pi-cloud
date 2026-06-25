@@ -53,6 +53,18 @@ describe('Pi RPC public event mapper', () => {
     expect(mapPiRpcEventToPublicEvents({ type: 'thinking_delta', text: 'visible' }, { exposeThinkingEvents: true })).toEqual([
       { eventName: 'thinking', data: { text: 'visible' } },
     ]);
+    expect(
+      mapPiRpcEventToPublicEvents(
+        { type: 'message_update', assistantMessageEvent: { type: 'thinking_delta', contentIndex: 0, delta: 'nested hidden' } },
+        { exposeThinkingEvents: false },
+      ),
+    ).toEqual([]);
+    expect(
+      mapPiRpcEventToPublicEvents(
+        { type: 'message_update', assistantMessageEvent: { type: 'thinking_delta', contentIndex: 0, delta: 'nested visible' } },
+        { exposeThinkingEvents: true },
+      ),
+    ).toEqual([{ eventName: 'thinking', data: { text: 'nested visible' } }]);
   });
 
   it('maps assistant deltas and tool lifecycle records to public events', () => {
@@ -65,6 +77,76 @@ describe('Pi RPC public event mapper', () => {
         { exposeThinkingEvents: false },
       ),
     ).toEqual([{ eventName: 'tool_call', data: { id: 'call-1', name: 'bash', status: 'started', input: { command: 'echo hi' } } }]);
+  });
+
+  it('maps current Pi AgentSessionEvent assistant text envelopes', () => {
+    expect(
+      mapPiRpcEventToPublicEvents(
+        {
+          type: 'message_update',
+          message: { role: 'assistant' },
+          assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: 'hello from Pi' },
+        },
+        { exposeThinkingEvents: false },
+      ),
+    ).toEqual([{ eventName: 'assistant', data: { text: 'hello from Pi' } }]);
+  });
+
+  it('maps current Pi tool execution events to public tool_call events', () => {
+    expect(
+      mapPiRpcEventToPublicEvents(
+        { type: 'tool_execution_start', toolCallId: 'toolu-1', toolName: 'read', args: { path: 'README.md' } },
+        { exposeThinkingEvents: false },
+      ),
+    ).toEqual([{ eventName: 'tool_call', data: { id: 'toolu-1', name: 'read', status: 'started', input: { path: 'README.md' } } }]);
+
+    expect(
+      mapPiRpcEventToPublicEvents(
+        { type: 'tool_execution_update', toolCallId: 'toolu-1', toolName: 'read', args: { path: 'README.md' }, partialResult: 'partial output' },
+        { exposeThinkingEvents: false },
+      ),
+    ).toEqual([
+      {
+        eventName: 'tool_call',
+        data: { id: 'toolu-1', name: 'read', status: 'running', input: { path: 'README.md' }, output: 'partial output' },
+      },
+    ]);
+
+    expect(
+      mapPiRpcEventToPublicEvents(
+        { type: 'tool_execution_end', toolCallId: 'toolu-1', toolName: 'read', result: 'done', isError: false },
+        { exposeThinkingEvents: false },
+      ),
+    ).toEqual([{ eventName: 'tool_call', data: { id: 'toolu-1', name: 'read', status: 'completed', output: 'done' } }]);
+
+    expect(
+      mapPiRpcEventToPublicEvents(
+        { type: 'tool_execution_end', toolCallId: 'toolu-2', toolName: 'bash', result: 'exit 1', isError: true },
+        { exposeThinkingEvents: false },
+      ),
+    ).toEqual([{ eventName: 'tool_call', data: { id: 'toolu-2', name: 'bash', status: 'failed', output: 'exit 1' } }]);
+  });
+
+  it('maps model tool-call events nested inside message_update envelopes', () => {
+    expect(
+      mapPiRpcEventToPublicEvents(
+        {
+          type: 'message_update',
+          assistantMessageEvent: {
+            type: 'toolcall_end',
+            contentIndex: 0,
+            toolCall: { type: 'toolCall', id: 'toolu-3', name: 'edit', arguments: { path: 'src/index.ts' } },
+            partial: { role: 'assistant', content: [{ type: 'toolCall', id: 'toolu-3', name: 'edit', arguments: { path: 'src/index.ts' } }] },
+          },
+        },
+        { exposeThinkingEvents: false },
+      ),
+    ).toEqual([
+      {
+        eventName: 'tool_call',
+        data: { id: 'toolu-3', name: 'edit', status: 'completed', input: { path: 'src/index.ts' } },
+      },
+    ]);
   });
 
   it('normalizes public tool statuses without leaking raw values', () => {

@@ -2,6 +2,44 @@ import fs from 'node:fs/promises';
 
 import { describe, expect, it } from 'vitest';
 
+const OPTIONAL_COMPOSE_PASSTHROUGH_ENV = [
+  'PI_CLOUD_DEFAULT_MODEL',
+  'PI_CLOUD_GITHUB_TOKEN',
+  'PI_CLOUD_ENABLE_THINKING_EVENTS',
+  'PI_CLOUD_DEBUG_RAW_PI_EVENTS',
+  'PI_CLOUD_RAW_PI_EVENT_MAX_BYTES',
+  'PI_CLOUD_DEFAULT_WORKER_CPUS',
+  'PI_CLOUD_DEFAULT_WORKER_MEMORY_BYTES',
+  'PI_CLOUD_DEFAULT_WORKER_PIDS',
+  'PI_CLOUD_MAX_WORKER_CPUS',
+  'PI_CLOUD_MAX_WORKER_MEMORY_BYTES',
+  'PI_CLOUD_MAX_WORKER_PIDS',
+] as const;
+
+function extractPiCloudServiceEnvironment(compose: string): string {
+  const match = /^    environment:\n(?<environment>(?:      .+\n)+)    volumes:/m.exec(compose);
+
+  expect(match?.groups?.environment).toBeDefined();
+  return match?.groups?.environment ?? '';
+}
+
+function extractConfigPiCloudEnvNames(source: string): string[] {
+  const names = Array.from(source.matchAll(/['"`](PI_CLOUD_[A-Z0-9_]+)['"`]/g), (match) => match[1]).filter(
+    (name): name is string => name !== undefined,
+  );
+
+  return Array.from(new Set(names)).sort();
+}
+
+function extractComposeEnvironmentNames(environmentBlock: string): string[] {
+  const names = Array.from(
+    environmentBlock.matchAll(/^      - "?(PI_CLOUD_[A-Z0-9_]+)(?:=|"?$)/gm),
+    (match) => match[1],
+  ).filter((name): name is string => name !== undefined);
+
+  return Array.from(new Set(names)).sort();
+}
+
 describe('release packaging files', () => {
   it('control-plane Dockerfile uses production defaults, one HTTP port, data volume, and healthcheck', async () => {
     const dockerfile = await fs.readFile('Dockerfile', 'utf8');
@@ -18,14 +56,31 @@ describe('release packaging files', () => {
   it('compose deployment requires secrets and mounts only the intended control-plane volumes', async () => {
     const compose = await fs.readFile('compose.yaml', 'utf8');
 
-    expect(compose).toContain('PI_CLOUD_API_TOKEN: ${PI_CLOUD_API_TOKEN:?set PI_CLOUD_API_TOKEN}');
-    expect(compose).toContain('PI_CLOUD_ENCRYPTION_KEY: ${PI_CLOUD_ENCRYPTION_KEY:?set PI_CLOUD_ENCRYPTION_KEY}');
-    expect(compose).toContain('PI_CLOUD_DATA_DIR: ${PI_CLOUD_DATA_DIR:-/var/lib/pi-cloud}');
+    expect(compose).toContain('"PI_CLOUD_API_TOKEN=${PI_CLOUD_API_TOKEN:?set PI_CLOUD_API_TOKEN}"');
+    expect(compose).toContain('"PI_CLOUD_ENCRYPTION_KEY=${PI_CLOUD_ENCRYPTION_KEY:?set PI_CLOUD_ENCRYPTION_KEY}"');
+    expect(compose).toContain('"PI_CLOUD_DATA_DIR=${PI_CLOUD_DATA_DIR:-/var/lib/pi-cloud}"');
     expect(compose).toContain('${PI_CLOUD_HOST_DATA_DIR:-/var/lib/pi-cloud}:${PI_CLOUD_DATA_DIR:-/var/lib/pi-cloud}');
     expect(compose).toContain('/var/run/docker.sock:/var/run/docker.sock');
     expect(compose).toContain('"${PI_CLOUD_HTTP_PORT:-3000}:3000"');
     expect(compose).toContain('profiles:');
     expect(compose).toContain('build-worker');
+  });
+
+  it('compose forwards every PI_CLOUD app config variable without empty-string optional defaults', async () => {
+    const [compose, configSource] = await Promise.all([
+      fs.readFile('compose.yaml', 'utf8'),
+      fs.readFile('src/config/index.ts', 'utf8'),
+    ]);
+    const environmentBlock = extractPiCloudServiceEnvironment(compose);
+    const configEnvNames = extractConfigPiCloudEnvNames(configSource);
+    const composeEnvNames = extractComposeEnvironmentNames(environmentBlock);
+
+    expect(composeEnvNames).toEqual(expect.arrayContaining(configEnvNames));
+
+    for (const name of OPTIONAL_COMPOSE_PASSTHROUGH_ENV) {
+      expect(environmentBlock).toMatch(new RegExp(`^      - "${name}"$`, 'm'));
+      expect(environmentBlock).not.toContain(`\${${name}`);
+    }
   });
 
   it('default worker image build preserves the MVP compatibility contract', async () => {

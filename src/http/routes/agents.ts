@@ -307,7 +307,7 @@ export function createAgentRouter({ config, persistence, orchestrator, workerMan
 
     const exists = repositories.runEvents.listForRun(runId, afterSequence - 1).some((event) => event.sequence === afterSequence);
     if (!exists) {
-      throw validationError('invalid_last_event_id', 'Last-Event-ID does not identify an event for this Run');
+      throw invalidLastEventIdError('Last-Event-ID does not identify an event for this Run');
     }
   }
 
@@ -350,6 +350,15 @@ function publicResourceLimitValidationMessage(error: WorkerResourceLimitValidati
     .replace(`configured maximum ${config.workerMaximums.memoryBytes}`, `configured maximum ${publicMaximum}`);
 }
 
+function invalidLastEventIdError(message: string): HttpApiError {
+  return new HttpApiError(400, {
+    code: 'invalid_last_event_id',
+    message,
+    phase: 'stream',
+    retryable: false,
+  });
+}
+
 function parseLastEventId(value: string | undefined, runId: string): number {
   if (value === undefined || value.trim().length === 0) {
     return 0;
@@ -358,7 +367,7 @@ function parseLastEventId(value: string | undefined, runId: string): number {
   const trimmed = value.trim();
   const parsedSequence = trimmed.includes(':') ? parseRunScopedLastEventId(trimmed, runId) : parseSequenceId(trimmed);
   if (!Number.isSafeInteger(parsedSequence)) {
-    throw validationError('invalid_last_event_id', 'Last-Event-ID must be a safe integer sequence ID');
+    throw invalidLastEventIdError('Last-Event-ID must be a safe integer sequence ID');
   }
 
   return parsedSequence;
@@ -369,7 +378,7 @@ function parseRunScopedLastEventId(value: string, runId: string): number {
   const eventRunId = value.slice(0, separator);
   const sequence = value.slice(separator + 1);
   if (eventRunId !== runId) {
-    throw validationError('invalid_last_event_id', 'Last-Event-ID belongs to a different Run');
+    throw invalidLastEventIdError('Last-Event-ID belongs to a different Run');
   }
 
   return parseSequenceId(sequence);
@@ -377,7 +386,7 @@ function parseRunScopedLastEventId(value: string, runId: string): number {
 
 function parseSequenceId(value: string): number {
   if (!/^\d+$/.test(value)) {
-    throw validationError('invalid_last_event_id', 'Last-Event-ID must be a non-negative integer sequence ID');
+    throw invalidLastEventIdError('Last-Event-ID must be a non-negative integer sequence ID');
   }
 
   return Number.parseInt(value, 10);

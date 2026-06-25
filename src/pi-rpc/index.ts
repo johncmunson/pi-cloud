@@ -103,6 +103,11 @@ export interface PiRpcResponse<TData = unknown> {
   readonly error?: string;
 }
 
+export interface PiRpcLastAssistantTextResponse {
+  readonly text?: string | null;
+  readonly [key: string]: unknown;
+}
+
 export interface PiRpcCommandOptions {
   readonly timeoutMs?: number;
 }
@@ -114,6 +119,7 @@ export interface PiRpcClient {
   sendCommand<TData = unknown>(command: PiRpcCommand, options?: PiRpcCommandOptions): Promise<PiRpcResponse<TData>>;
   sendPrompt(message: string, options?: PiRpcCommandOptions): Promise<void>;
   getState(options?: PiRpcCommandOptions): Promise<PiRpcState>;
+  getLastAssistantText(options?: PiRpcCommandOptions): Promise<string | undefined>;
   switchSession(sessionPath: string, options?: PiRpcCommandOptions): Promise<PiRpcSwitchSessionResult>;
   abort(options?: PiRpcCommandOptions): Promise<void>;
   healthCheck(options?: PiRpcCommandOptions): Promise<PiRpcState>;
@@ -777,6 +783,12 @@ class DockerPiRpcProcess implements PiRpcClient {
   async getState(options: PiRpcCommandOptions = {}): Promise<PiRpcState> {
     const response = await this.sendCommand<PiRpcState>({ type: 'get_state' }, options);
     return assertObjectData(response, 'get_state') as PiRpcState;
+  }
+
+  async getLastAssistantText(options: PiRpcCommandOptions = {}): Promise<string | undefined> {
+    const response = await this.sendCommand<PiRpcLastAssistantTextResponse>({ type: 'get_last_assistant_text' }, options);
+    const data = assertObjectData(response, 'get_last_assistant_text') as PiRpcLastAssistantTextResponse;
+    return typeof data.text === 'string' && data.text.length > 0 ? data.text : undefined;
   }
 
   async switchSession(sessionPath: string, options: PiRpcCommandOptions = {}): Promise<PiRpcSwitchSessionResult> {

@@ -71,13 +71,46 @@ describe('Run processor orchestrator', () => {
       expect(events.map((event) => event.eventName)).toContain('assistant');
       expect(events.map((event) => event.eventName)).toContain('tool_call');
       const toolCall = events.find((event) => event.eventName === 'tool_call')?.data as Record<string, unknown> | undefined;
-      expect(toolCall).toEqual({ id: 'call-1', name: 'bash', status: 'started' });
+      expect(toolCall).toEqual({ id: 'call-1', name: 'bash', status: 'started', input: { command: 'echo hi' } });
       expect(toolCall).not.toHaveProperty('toolCallId');
       expect(toolCall).not.toHaveProperty('type');
       expect(events.filter((event) => event.eventName === 'result')).toHaveLength(1);
       const doneEvents = events.filter((event) => event.eventName === 'done');
       expect(doneEvents).toHaveLength(1);
       expect(doneEvents[0]?.data).toEqual({ runId: run.id, status: 'FINISHED' });
+    });
+  });
+
+  it('falls back to Pi RPC get_last_assistant_text when no assistant deltas were streamed', async () => {
+    await withTempPersistence(async ({ dataDir, repositories }) => {
+      const config = testConfig(dataDir);
+      const logger = createLogger({ level: 'silent' });
+      const workerManager = new FakeWorkerManager(repositories);
+      const piRpcProcessManager = new FakePiRpcProcessManager(config, {
+        emitAssistantEvents: false,
+        lastAssistantText: 'Final text from Pi RPC.',
+      });
+      const orchestrator = createRunProcessorOrchestrator({
+        config,
+        repositories,
+        workerManager,
+        workspacePreparer: new FakeWorkspacePreparer(config, repositories),
+        piRpcProcessManager,
+        logger,
+        lifecyclePollIntervalMs: 5,
+        terminalArtifactWaitMs: 100,
+      });
+
+      const agent = createAgent(repositories, { resourceLimits: { containerIdleTtlSeconds: 0, runTimeoutSeconds: 60 } });
+      const run = repositories.runs.create({ agentId: agent.id, promptText: 'Reply briefly' });
+
+      orchestrator.startRun(run.id);
+      const terminalRun = await waitForTerminalRun(repositories, run.id);
+      orchestrator.close();
+
+      expect(piRpcProcessManager.clients[0]?.getLastAssistantTextCalls).toBe(1);
+      expect(terminalRun.finalAssistantText).toBe('Final text from Pi RPC.');
+      expect(terminalRun.result).toMatchObject({ finalAssistantText: 'Final text from Pi RPC.' });
     });
   });
 
@@ -424,6 +457,8 @@ interface FakeLifecycleOptions {
   readonly writeBranchFile: boolean;
   readonly promptMode: 'complete' | 'never_complete' | 'finalization_delayed';
   readonly finalizationDelayMs: number;
+  readonly emitAssistantEvents: boolean;
+  readonly lastAssistantText?: string;
 }
 
 const DEFAULT_LIFECYCLE_OPTIONS: FakeLifecycleOptions = {
@@ -434,6 +469,8 @@ const DEFAULT_LIFECYCLE_OPTIONS: FakeLifecycleOptions = {
   writeBranchFile: true,
   promptMode: 'complete',
   finalizationDelayMs: 0,
+  emitAssistantEvents: true,
+  lastAssistantText: 'Implemented the thing.',
 };
 
 class FakeWorkspacePreparer implements WorkspacePreparer {
@@ -555,6 +592,7 @@ class FakePiRpcClient implements PiRpcClient {
   closed = false;
   promptCount = 0;
   switchSessionCalls = 0;
+  getLastAssistantTextCalls = 0;
   private rejectPendingPrompt: ((error: Error) => void) | undefined;
 
   constructor(
@@ -574,8 +612,14 @@ class FakePiRpcClient implements PiRpcClient {
     }
 
     this.promptCount += 1;
-    this.onEvent?.({ type: 'text_delta', text: 'Implemented the thing.' });
-    this.onEvent?.({ type: 'tool_start', toolCallId: 'call-1', toolName: 'bash' });
+    if (this.lifecycleOptions.emitAssistantEvents) {
+      this.onEvent?.({
+        type: 'message_update',
+        message: { role: 'assistant' },
+        assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: 'Implemented the thing.' },
+      });
+    }
+    this.onEvent?.({ type: 'tool_execution_start', toolCallId: 'call-1', toolName: 'bash', args: { command: 'echo hi' } });
 
     if (this.lifecycleOptions.promptMode === 'never_complete') {
       await new Promise<void>((_resolve, reject) => {
@@ -598,8 +642,12 @@ class FakePiRpcClient implements PiRpcClient {
   async getState(): Promise<PiRpcState> {
     return {
       sessionFile: `${WORKER_SESSION_MOUNT_PATH}/session.jsonl`,
-      messages: [{ role: 'assistant', content: 'Implemented the thing.' }],
     };
+  }
+
+  async getLastAssistantText(): Promise<string | undefined> {
+    this.getLastAssistantTextCalls += 1;
+    return this.lifecycleOptions.lastAssistantText;
   }
 
   async switchSession(): Promise<PiRpcSwitchSessionResult> {

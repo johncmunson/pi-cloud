@@ -234,6 +234,7 @@ export function buildTerminalRunResult(input: TerminalRunBuildInput): BuiltTermi
       error: publicError,
       branch: branchMetadata,
       finalization,
+      finalAssistantText,
       noChanges: input.artifacts.finalization?.noChanges === true,
       commitSha: stringOrUndefined(input.artifacts.finalization?.commitSha),
     }) as TerminalResultEventData;
@@ -261,7 +262,7 @@ export function buildTerminalRunResult(input: TerminalRunBuildInput): BuiltTermi
       status: 'ERROR',
       statusReason: error.code,
       error,
-      result: compactObject({ status: 'ERROR', statusReason: error.code, error, branch: branchMetadata, finalization }) as TerminalResultEventData,
+      result: compactObject({ status: 'ERROR', statusReason: error.code, error, branch: branchMetadata, finalization, finalAssistantText }) as TerminalResultEventData,
       finalAssistantText,
       branchMetadata,
       finalization,
@@ -279,6 +280,7 @@ export function buildTerminalRunResult(input: TerminalRunBuildInput): BuiltTermi
     remote: stringOrUndefined(finalizationFile.remote),
     headCommit: stringOrUndefined(finalizationFile.headCommit),
     baseCommit: stringOrUndefined(finalizationFile.baseCommit) ?? branchMetadata?.baseCommit,
+    finalAssistantText,
   }) as TerminalResultEventData;
 
   return {
@@ -581,13 +583,14 @@ class RunProcessorOrchestrator implements RunOrchestrator {
     await observer.flush();
 
     const state = await this.persistSessionAfterRun(preparedAgent, client);
+    const assistantText = await this.finalAssistantTextForRun(context, client);
     const artifacts = await readRunArtifacts(controlFiles.paths);
     const refreshedAgent = this.repositories.agents.getById(preparedAgent.id) ?? preparedAgent;
     const terminal = buildTerminalRunResult({
       run,
       agent: refreshedAgent,
       artifacts,
-      assistantText: context.assistantTextParts.join(''),
+      assistantText,
       state,
     });
 
@@ -783,6 +786,21 @@ class RunProcessorOrchestrator implements RunOrchestrator {
       return updated.activeSessionPath === undefined ? undefined : await client.getState({ timeoutMs: RPC_COMMAND_GRACE_MS });
     } catch (error) {
       this.logger.warn({ err: error, agentId: agent.id }, 'failed to persist Pi session after Run');
+      return undefined;
+    }
+  }
+
+  private async finalAssistantTextForRun(context: ActiveRunContext, client: PiRpcClient | undefined): Promise<string | undefined> {
+    const streamed = normalizeOptionalString(context.assistantTextParts.join(''));
+    if (streamed !== undefined || client === undefined || client.closed) {
+      return streamed;
+    }
+
+    try {
+      const text = await client.getLastAssistantText({ timeoutMs: STOP_SIGNAL_ABORT_GRACE_MS });
+      return text === undefined ? undefined : context.redact(text);
+    } catch (error) {
+      this.logger.warn({ err: error, runId: context.runId, agentId: context.agentId }, 'failed to fetch final assistant text from Pi RPC');
       return undefined;
     }
   }
@@ -1027,7 +1045,7 @@ class RunProcessorOrchestrator implements RunOrchestrator {
       run,
       agent,
       artifacts,
-      assistantText: context.assistantTextParts.join(''),
+      assistantText: await this.finalAssistantTextForRun(context, context.client),
     });
   }
 
@@ -1847,6 +1865,7 @@ function buildTimeoutResult(
     remote: firstStringFromRecords(records, ['remote']),
     headCommit: firstStringFromRecords(records, ['headCommit']),
     baseCommit: firstStringFromRecords(records, ['baseCommit']),
+    finalAssistantText: terminal?.finalAssistantText,
     gitStateUncertain: gitStateUncertain ? true : undefined,
   }) as TerminalResultEventData;
 }

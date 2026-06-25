@@ -407,8 +407,10 @@ describe('authenticated MVP API', () => {
       });
       expect(resumedFromComposite.status).toBe(200);
       const resumedCompositeText = await resumedFromComposite.text();
+      const resumedCompositeEvents = parseSse(resumedCompositeText);
       expect(resumedCompositeText).not.toContain(`id: ${created.runId}:1`);
-      expect(parseSse(resumedCompositeText).at(-1)).toMatchObject({ event: 'done', data: { runId: created.runId, status: 'FINISHED' } });
+      expect(resumedCompositeEvents[0]?.id).toBe(`${created.runId}:2`);
+      expect(resumedCompositeEvents.at(-1)).toMatchObject({ event: 'done', data: { runId: created.runId, status: 'FINISHED' } });
 
       const resumedFromNumeric = await fetch(`${server.url}/v1/agents/${created.agentId}/runs/${created.runId}/stream`, {
         headers: { ...authHeaders(), 'last-event-id': '1' },
@@ -418,12 +420,9 @@ describe('authenticated MVP API', () => {
       expect(resumedNumericText).not.toContain(`id: ${created.runId}:1`);
       expect(parseSse(resumedNumericText).at(-1)).toMatchObject({ event: 'done', data: { runId: created.runId, status: 'FINISHED' } });
 
-      const invalid = await fetch(`${server.url}/v1/agents/${created.agentId}/runs/${created.runId}/stream`, {
-        headers: { ...authHeaders(), 'last-event-id': 'run-other:1' },
-      });
-      expect(invalid.status).toBe(400);
-      const invalidBody = asRecord(await invalid.json());
-      expect(invalidBody.code).toBe('invalid_last_event_id');
+      for (const lastEventId of ['abc', `${created.runId}:abc`, 'run-other:1', `${created.runId}:9007199254740992`, `${created.runId}:999999`]) {
+        await expectInvalidLastEventId(server, created.agentId, created.runId, lastEventId);
+      }
     });
   });
 
@@ -600,6 +599,19 @@ function createTestWorkerManager(overrides: Partial<DockerWorkerManager> = {}): 
     reconcileLabeledContainers: async () => ({ discovered: 0, removed: 0, failed: 0 }),
     ...overrides,
   };
+}
+
+async function expectInvalidLastEventId(server: RunningServer, agentId: string, runId: string, lastEventId: string): Promise<void> {
+  const response = await fetch(`${server.url}/v1/agents/${agentId}/runs/${runId}/stream`, {
+    headers: { ...authHeaders(), 'last-event-id': lastEventId },
+  });
+
+  expect(response.status).toBe(400);
+  expect(asRecord(await response.json())).toMatchObject({
+    code: 'invalid_last_event_id',
+    phase: 'stream',
+    retryable: false,
+  });
 }
 
 async function createAgent(server: RunningServer, promptText: string): Promise<{ readonly agentId: string; readonly runId: string }> {
