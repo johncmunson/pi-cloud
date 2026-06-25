@@ -443,9 +443,9 @@ done
 heartbeat
 ```
 
-Simplified events are persisted in SQLite with monotonic per-Run integer sequence IDs. `result` and `done` are persisted; heartbeats are generated only for live SSE connections.
+Simplified events are persisted in SQLite with monotonic per-Run integer sequence IDs. Public SSE `id:` values for persisted events are composite run-scoped IDs in the form `{runId}:{sequence}`, for example `run-def456:1`. `result` and `done` are persisted; heartbeats are generated only for live SSE connections, have no persisted sequence/SSE ID, and are not persisted or replayed.
 
-`Last-Event-ID` is treated as the sequence ID for the requested Run. If it does not belong to that Run, the API returns `400 invalid_last_event_id`.
+`Last-Event-ID` resumes after the referenced sequence for the requested Run. For backward-compatible resume, clients may send either a numeric per-Run sequence such as `1` or a composite `{runId}:{sequence}` value. Composite IDs for a different Run, malformed IDs, and IDs that do not identify an event for the requested Run return `400 invalid_last_event_id`.
 
 Event mapping is intentionally simple:
 

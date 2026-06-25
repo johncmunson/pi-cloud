@@ -70,8 +70,14 @@ describe('Run processor orchestrator', () => {
       const events = repositories.runEvents.listForRun(run.id);
       expect(events.map((event) => event.eventName)).toContain('assistant');
       expect(events.map((event) => event.eventName)).toContain('tool_call');
+      const toolCall = events.find((event) => event.eventName === 'tool_call')?.data as Record<string, unknown> | undefined;
+      expect(toolCall).toEqual({ id: 'call-1', name: 'bash', status: 'started' });
+      expect(toolCall).not.toHaveProperty('toolCallId');
+      expect(toolCall).not.toHaveProperty('type');
       expect(events.filter((event) => event.eventName === 'result')).toHaveLength(1);
-      expect(events.filter((event) => event.eventName === 'done')).toHaveLength(1);
+      const doneEvents = events.filter((event) => event.eventName === 'done');
+      expect(doneEvents).toHaveLength(1);
+      expect(doneEvents[0]?.data).toEqual({ runId: run.id, status: 'FINISHED' });
     });
   });
 
@@ -122,6 +128,7 @@ describe('Run processor orchestrator', () => {
         .filter((event) => event.eventName === 'status')
         .map((event) => (event.data as { readonly phase?: string }).phase);
       expect(statusPhases).toContain('hot_resume');
+      expect(statusPhases.every((phase) => phase === undefined || typeof phase === 'string')).toBe(true);
     });
   });
 
@@ -302,6 +309,10 @@ describe('Run processor orchestrator', () => {
 
       const terminal = repositories.runs.getById(run.id);
       expect(terminal).toMatchObject({ status: 'CANCELLED', statusReason: 'user_cancelled' });
+      expect(repositories.runEvents.listForRun(run.id).find((event) => event.eventName === 'done')?.data).toEqual({
+        runId: run.id,
+        status: 'CANCELLED',
+      });
       const stop = JSON.parse(await fs.readFile(path.join(agentDataPaths(dataDir, agent.id).controlRuns, run.id, 'stop.json'), 'utf8')) as Record<string, unknown>;
       expect(stop).toMatchObject({ runId: run.id, reason: 'cancelled' });
       expect(workerManager.removedAgentIds).toContain(agent.id);
@@ -330,7 +341,7 @@ describe('Run processor orchestrator', () => {
       await waitForEventPhase(repositories, run.id, 'git_finalization');
 
       const result = orchestrator.cancelRun(run.id);
-      expect(result.kind).toBe('not_cancellable');
+      expect(result).toMatchObject({ kind: 'not_cancellable', reason: 'git_finalization' });
       const terminal = await waitForTerminalRun(repositories, run.id);
       orchestrator.close();
 
@@ -364,6 +375,10 @@ describe('Run processor orchestrator', () => {
 
       expect(terminal).toMatchObject({ status: 'ERROR', statusReason: 'run_timeout' });
       expect(terminal.result).toMatchObject({ status: 'ERROR', statusReason: 'run_timeout' });
+      expect(repositories.runEvents.listForRun(run.id).find((event) => event.eventName === 'done')?.data).toEqual({
+        runId: run.id,
+        status: 'ERROR',
+      });
       const stop = JSON.parse(await fs.readFile(path.join(agentDataPaths(dataDir, agent.id).controlRuns, run.id, 'stop.json'), 'utf8')) as Record<string, unknown>;
       expect(stop).toMatchObject({ runId: run.id, reason: 'timeout' });
       expect(workerManager.removedAgentIds).toContain(agent.id);

@@ -4,20 +4,21 @@ import express from 'express';
 import type { AppConfig } from '../../config/index.js';
 import type { RunOrchestrator } from '../../orchestration/index.js';
 import { deleteAgentDataDirectory } from '../../persistence/index.js';
-import type { AgentRecord, InitializedPersistence, RunRecord } from '../../persistence/index.js';
+import type { AgentRecord, InitializedPersistence, RunRecord, TerminalRunStatus } from '../../persistence/index.js';
 import {
   resolveWorkerResourceLimits,
   WorkerResourceLimitValidationError,
   type DockerWorkerManager,
 } from '../../workers/index.js';
 import { HttpApiError, validationError } from '../errors.js';
-import { mapAgentResponse, mapRunResponse } from '../mappers.js';
+import { mapAgentResponse, mapPublicRunResult, mapRunResponse, mapRunSummaryResponse } from '../mappers.js';
 import {
   resolveAgentModel,
-  validateCancelRunRequest,
   validateCreateAgentRequest,
   validateCreateRunRequest,
 } from '../validation.js';
+
+const MIB_BYTES = 1024 * 1024;
 
 export interface AgentRoutesDependencies {
   readonly config: AppConfig;
@@ -59,7 +60,7 @@ export function createAgentRouter({ config, persistence, orchestrator, workerMan
 
       res.status(201).json({
         agent: mapAgent(agent),
-        run: mapRunResponse(run, { includePrompt: true }),
+        run: mapRunResponse(run, { agent }),
       });
     } catch (error) {
       if (agent !== undefined) {
@@ -75,21 +76,30 @@ export function createAgentRouter({ config, persistence, orchestrator, workerMan
 
   router.get('/agents', (_req: Request, res: Response) => {
     const agents = repositories.agents.list().map((agentRecord) => mapAgent(agentRecord));
-    res.status(200).json({ agents });
+    res.status(200).json(agents);
   });
 
   router.get('/agents/:agentId', (req: Request, res: Response) => {
     const agent = getAgentOrThrow(requiredParam(req, 'agentId'));
-    res.status(200).json({ agent: mapAgent(agent) });
+    res.status(200).json(mapAgent(agent));
   });
 
   router.delete('/agents/:agentId', async (req: Request, res: Response) => {
     const agentId = requiredParam(req, 'agentId');
     getAgentOrThrow(agentId);
 
-    orchestrator.discardAgentRuns(agentId);
+    try {
+      await Promise.resolve(orchestrator.discardAgentRuns(agentId));
+    } catch (error) {
+      req.log.warn({ err: error, agentId, operation: 'discard_agent_runs' }, 'failed to discard Agent runs during Agent deletion');
+    }
+
     if (workerManager !== undefined) {
-      await workerManager.removeWorkerForAgent(agentId);
+      try {
+        await workerManager.removeWorkerForAgent(agentId);
+      } catch (error) {
+        req.log.warn({ err: error, agentId, operation: 'remove_worker_for_agent' }, 'failed to remove Agent worker during Agent deletion');
+      }
     }
 
     repositories.envVars.deleteForAgent(agentId);
@@ -124,7 +134,7 @@ export function createAgentRouter({ config, persistence, orchestrator, workerMan
     try {
       const run = repositories.runs.create({ agentId: agent.id, promptText: validated.promptText });
       orchestrator.startRun(run.id);
-      res.status(201).json({ run: mapRunResponse(run, { includePrompt: true }) });
+      res.status(201).json({ run: mapRunResponse(run, { agent }) });
     } catch (error) {
       if (isSqliteConstraintError(error)) {
         throw new HttpApiError(409, {
@@ -141,17 +151,17 @@ export function createAgentRouter({ config, persistence, orchestrator, workerMan
 
   router.get('/agents/:agentId/runs', (req: Request, res: Response) => {
     const agent = getAgentOrThrow(requiredParam(req, 'agentId'));
-    const runs = repositories.runs.listForAgent(agent.id).map((run) => mapRunResponse(run, { includePrompt: false }));
-    res.status(200).json({ runs });
+    const runs = repositories.runs.listForAgent(agent.id).map((run) => mapRunSummaryResponse(run, { agent }));
+    res.status(200).json(runs);
   });
 
   router.get('/agents/:agentId/runs/:runId', (req: Request, res: Response) => {
-    const { run } = getAgentRunOrThrow(requiredParam(req, 'agentId'), requiredParam(req, 'runId'));
-    res.status(200).json({ run: mapRunResponse(run, { includePrompt: true }) });
+    const { agent, run } = getAgentRunOrThrow(requiredParam(req, 'agentId'), requiredParam(req, 'runId'));
+    res.status(200).json(mapRunResponse(run, { agent }));
   });
 
   router.get('/agents/:agentId/runs/:runId/stream', (req: Request, res: Response) => {
-    const { run } = getAgentRunOrThrow(requiredParam(req, 'agentId'), requiredParam(req, 'runId'));
+    const { agent, run } = getAgentRunOrThrow(requiredParam(req, 'agentId'), requiredParam(req, 'runId'));
     const afterSequence = parseLastEventId(req.get('last-event-id'), run.id);
     validateLastEventIdForRun(run.id, afterSequence);
 
@@ -163,7 +173,7 @@ export function createAgentRouter({ config, persistence, orchestrator, workerMan
 
     let lastSequence = afterSequence;
     let closed = false;
-    let sawDone = false;
+    let sawDone = hasDoneAtOrBefore(run.id, afterSequence);
 
     const interval = setInterval(flushEvents, 50);
     const heartbeat = setInterval(() => {
@@ -187,7 +197,7 @@ export function createAgentRouter({ config, persistence, orchestrator, workerMan
       const events = repositories.runEvents.listForRun(run.id, lastSequence);
       for (const event of events) {
         lastSequence = event.sequence;
-        writeSseEvent(res, `${run.id}:${event.sequence}`, event.eventName, event.data);
+        writeSseEvent(res, `${run.id}:${event.sequence}`, event.eventName, mapSseEventData(event.eventName, event.data));
         if (event.eventName === 'done') {
           sawDone = true;
         }
@@ -200,8 +210,19 @@ export function createAgentRouter({ config, persistence, orchestrator, workerMan
 
       const latestRun = repositories.runs.getById(run.id);
       if (latestRun !== undefined && isTerminalRun(latestRun) && events.length === 0) {
+        writeSseEvent(res, undefined, 'done', terminalDoneData(latestRun));
+        sawDone = true;
         closeStream();
       }
+    }
+
+    function mapSseEventData(eventName: string, data: unknown): unknown {
+      if (eventName !== 'result') {
+        return data;
+      }
+
+      const latestRun = repositories.runs.getById(run.id);
+      return latestRun === undefined ? mapPublicRunResult(data, { agent }) : mapPublicRunResult(latestRun, { agent });
     }
 
     req.on('close', closeStream);
@@ -209,8 +230,7 @@ export function createAgentRouter({ config, persistence, orchestrator, workerMan
   });
 
   router.post('/agents/:agentId/runs/:runId/cancel', (req: Request, res: Response) => {
-    validateCancelRunRequest(req.body);
-    const { run } = getAgentRunOrThrow(requiredParam(req, 'agentId'), requiredParam(req, 'runId'));
+    const { agent, run } = getAgentRunOrThrow(requiredParam(req, 'agentId'), requiredParam(req, 'runId'));
     const cancelResult = orchestrator.cancelRun(run.id);
 
     if (cancelResult.kind === 'not_found') {
@@ -218,15 +238,23 @@ export function createAgentRouter({ config, persistence, orchestrator, workerMan
     }
 
     if (cancelResult.kind === 'not_cancellable') {
-      throw new HttpApiError(409, {
-        code: 'run_not_cancellable',
-        message: 'Run is not cancellable',
-        phase: 'agent',
-        retryable: false,
-      });
+      const payload = cancelResult.reason === 'git_finalization'
+        ? {
+            code: 'run_not_cancellable',
+            message: 'Run cannot be cancelled after finalization has started',
+            phase: 'git_finalization',
+            retryable: false,
+          }
+        : {
+            code: 'run_not_cancellable',
+            message: 'Run is not cancellable',
+            retryable: false,
+          };
+
+      throw new HttpApiError(409, payload);
     }
 
-    res.status(200).json({ run: mapRunResponse(cancelResult.run, { includePrompt: true }) });
+    res.status(202).json({ run: mapRunResponse(cancelResult.run, { agent }) });
   });
 
   return router;
@@ -265,7 +293,7 @@ export function createAgentRouter({ config, persistence, orchestrator, workerMan
       return resolveWorkerResourceLimits(resourceLimits, config);
     } catch (error) {
       if (error instanceof WorkerResourceLimitValidationError) {
-        throw validationError('invalid_resource_limits', error.message);
+        throw validationError('invalid_resource_limits', publicResourceLimitValidationMessage(error, config));
       }
 
       throw error;
@@ -281,6 +309,10 @@ export function createAgentRouter({ config, persistence, orchestrator, workerMan
     if (!exists) {
       throw validationError('invalid_last_event_id', 'Last-Event-ID does not identify an event for this Run');
     }
+  }
+
+  function hasDoneAtOrBefore(runId: string, sequence: number): boolean {
+    return sequence > 0 && repositories.runEvents.listForRun(runId).some((event) => event.eventName === 'done' && event.sequence <= sequence);
   }
 }
 
@@ -303,6 +335,19 @@ function notFound(code: string, message: string): HttpApiError {
 
 function isSqliteConstraintError(error: unknown): boolean {
   return error instanceof Error && /constraint|unique|runs_one_active_per_agent/i.test(error.message);
+}
+
+function publicResourceLimitValidationMessage(error: WorkerResourceLimitValidationError, config: AppConfig): string {
+  if (error.field !== 'resourceLimits.memoryBytes') {
+    return error.message;
+  }
+
+  const maxMemoryMiB = config.workerMaximums.memoryBytes / MIB_BYTES;
+  const publicMaximum = Number.isSafeInteger(maxMemoryMiB) ? `${maxMemoryMiB} MiB` : `${config.workerMaximums.memoryBytes} bytes`;
+
+  return error.message
+    .replaceAll('resourceLimits.memoryBytes', 'resourceLimits.memoryMiB')
+    .replace(`configured maximum ${config.workerMaximums.memoryBytes}`, `configured maximum ${publicMaximum}`);
 }
 
 function parseLastEventId(value: string | undefined, runId: string): number {
@@ -346,6 +391,10 @@ function writeSseEvent(res: Response, id: string | number | undefined, eventName
   res.write(`data: ${JSON.stringify(data)}\n\n`);
 }
 
-function isTerminalRun(run: RunRecord): boolean {
+function isTerminalRun(run: RunRecord): run is RunRecord & { readonly status: TerminalRunStatus } {
   return run.status === 'FINISHED' || run.status === 'ERROR' || run.status === 'CANCELLED';
+}
+
+function terminalDoneData(run: RunRecord & { readonly status: TerminalRunStatus }): { readonly runId: string; readonly status: TerminalRunStatus } {
+  return { runId: run.id, status: run.status };
 }

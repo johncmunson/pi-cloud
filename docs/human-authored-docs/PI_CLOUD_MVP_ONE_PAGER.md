@@ -204,10 +204,14 @@ heartbeat
 Requirements:
 
 - Streams are observational; Runs continue even if no client is connected.
-- Streams are replayable from persisted events.
+- Streams are replayable from persisted simplified events.
+- Persisted simplified events have monotonic per-Run numeric sequences; public SSE `id:` values encode them as `{runId}:{sequence}`, for example `run-def456:1`.
+- `Last-Event-ID` resume accepts either a legacy numeric sequence such as `1` or a composite `{runId}:{sequence}` value, and resumes after that sequence for the requested Run.
+- Malformed resume IDs, non-existent IDs, and composite IDs for a different Run should return `400 invalid_last_event_id`.
 - `GET /v1/agents/:agentId/runs/:runId/stream` after terminal completion should replay the Run and then emit `done`.
 - `status` events include durable status and optional phase, for example `{ status: "RUNNING", phase: "cloning" }`.
 - `thinking` should be configurable and off by default.
+- `heartbeat` events are live-only, have no persisted sequence/SSE ID, and are not stored or replayed.
 - Raw Pi events may be persisted for debugging/replay, but the public stream should expose simplified events.
 - Terminal failures should emit useful `error` events and still emit a terminal `result` followed by `done`.
 

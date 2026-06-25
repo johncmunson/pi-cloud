@@ -28,6 +28,23 @@ describe('SQLite event sink', () => {
       expect(events.map((event) => event.sequence)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
     });
   });
+
+  it('defaults terminal done events to the Run ID and terminal status', async () => {
+    await withTempPersistence(async ({ repositories }) => {
+      const agent = repositories.agents.create({
+        repoUrl: 'https://github.com/example/repo',
+        model: 'pi-model',
+        workerImage: 'pi-cloud-worker:latest',
+      });
+      const run = repositories.runs.create({ agentId: agent.id, promptText: 'Prompt' });
+      const sink = createSqliteEventSink({ repositories });
+
+      sink.appendTerminalEvents(run.id, { status: 'FINISHED' });
+
+      const done = repositories.runEvents.listForRun(run.id).find((event) => event.eventName === 'done');
+      expect(done?.data).toEqual({ runId: run.id, status: 'FINISHED' });
+    });
+  });
 });
 
 describe('Pi RPC public event mapper', () => {
@@ -44,23 +61,43 @@ describe('Pi RPC public event mapper', () => {
     ]);
     expect(
       mapPiRpcEventToPublicEvents(
-        { type: 'tool_start', toolCallId: 'call-1', toolName: 'bash', message: 'running' },
+        { type: 'tool_start', toolCallId: 'call-1', toolName: 'bash', input: { command: 'echo hi' } },
         { exposeThinkingEvents: false },
       ),
-    ).toEqual([{ eventName: 'tool_call', data: { type: 'tool_start', toolCallId: 'call-1', name: 'bash', status: 'tool_start', message: 'running' } }]);
+    ).toEqual([{ eventName: 'tool_call', data: { id: 'call-1', name: 'bash', status: 'started', input: { command: 'echo hi' } } }]);
   });
 
-  it('redacts secrets from public assistant and tool events', () => {
+  it('normalizes public tool statuses without leaking raw values', () => {
+    expect(
+      mapPiRpcEventToPublicEvents({ type: 'tool_delta', id: 'call-1', name: 'read' }, { exposeThinkingEvents: false })[0]?.data,
+    ).toMatchObject({ id: 'call-1', name: 'read', status: 'running' });
+    expect(
+      mapPiRpcEventToPublicEvents({ type: 'tool_result', id: 'call-1', name: 'read', status: 'unexpected_raw', output: 'file contents' }, { exposeThinkingEvents: false })[0]?.data,
+    ).toMatchObject({ id: 'call-1', name: 'read', status: 'completed', output: 'file contents' });
+    expect(
+      mapPiRpcEventToPublicEvents({ type: 'tool_error', tool_call_id: 'call-2', tool_name: 'bash', output: 'exit 1' }, { exposeThinkingEvents: false })[0]?.data,
+    ).toMatchObject({ id: 'call-2', name: 'bash', status: 'failed', output: 'exit 1' });
+    expect(
+      mapPiRpcEventToPublicEvents({ type: 'tool_weird_internal_phase', id: 'call-3', name: 'custom' }, { exposeThinkingEvents: false })[0]?.data,
+    ).toEqual({ id: 'call-3', name: 'custom' });
+  });
+
+  it('redacts secrets from public assistant and structured tool input/output events', () => {
     const redact = (value: string): string => value.replaceAll('secret-token', '[REDACTED]');
     expect(mapPiRpcEventToPublicEvents({ type: 'text_delta', text: 'uses secret-token' }, { exposeThinkingEvents: false, redact })).toEqual([
       { eventName: 'assistant', data: { text: 'uses [REDACTED]' } },
     ]);
     expect(
       mapPiRpcEventToPublicEvents(
-        { type: 'tool_start', toolName: 'bash', message: 'echo secret-token' },
+        { type: 'tool_start', toolName: 'bash', input: { command: 'echo secret-token' }, output: ['secret-token'] },
         { exposeThinkingEvents: false, redact },
       ),
-    ).toEqual([{ eventName: 'tool_call', data: { type: 'tool_start', name: 'bash', status: 'tool_start', message: 'echo [REDACTED]' } }]);
+    ).toEqual([
+      {
+        eventName: 'tool_call',
+        data: { name: 'bash', status: 'started', input: { command: 'echo [REDACTED]' }, output: ['[REDACTED]'] },
+      },
+    ]);
   });
 });
 

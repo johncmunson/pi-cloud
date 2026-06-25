@@ -43,11 +43,14 @@ paths:
       operationId: createAgent
       summary: Create an Agent and its initial Run
       description: |
-        Creates a durable Agent plus its initial Run. The control plane performs cheap request
-        validation, persists the Agent and Run, and returns quickly while background work continues.
+        Creates a durable Agent plus its initial Run. The control plane performs cheap synchronous
+        request validation, persists the Agent and Run, and returns quickly while background work
+        continues. Branch conflicts for an explicit `branchName` may be discovered later during
+        background Run execution and surfaced as a terminal Run error.
 
-        If `model` is omitted, the server must have a configured global default model. Agent model,
-        runtime configuration, branch configuration, and env vars are immutable for the Agent lifetime.
+        If `model` is omitted, the server must have a configured global default model. The resolved
+        Agent model, runtime configuration, branch configuration, and env vars are immutable for the
+        Agent lifetime.
       requestBody:
         required: true
         content:
@@ -79,7 +82,7 @@ paths:
         '401':
           $ref: '#/components/responses/UnauthorizedError'
         '409':
-          description: Conflict, such as an explicitly requested branch conflict discovered early.
+          description: Conflict detected synchronously/early. Explicit `branchName` conflicts may instead surface later as terminal Run errors during branch preparation.
           content:
             application/json:
               schema:
@@ -187,7 +190,7 @@ paths:
         '401':
           $ref: '#/components/responses/UnauthorizedError'
         '404':
-          $ref: '#/components/responses/AgentNotFoundError'
+          $ref: '#/components/responses/AgentOrRunNotFoundError'
         '409':
           $ref: '#/components/responses/AgentBusyError'
         default:
@@ -210,7 +213,7 @@ paths:
         '401':
           $ref: '#/components/responses/UnauthorizedError'
         '404':
-          $ref: '#/components/responses/AgentNotFoundError'
+          $ref: '#/components/responses/AgentOrRunNotFoundError'
         default:
           $ref: '#/components/responses/DefaultError'
 
@@ -233,7 +236,7 @@ paths:
         '401':
           $ref: '#/components/responses/UnauthorizedError'
         '404':
-          $ref: '#/components/responses/RunNotFoundError'
+          $ref: '#/components/responses/AgentOrRunNotFoundError'
         default:
           $ref: '#/components/responses/DefaultError'
 
@@ -247,16 +250,20 @@ paths:
       summary: Stream or replay Run events
       description: |
         Server-Sent Events stream for a Run. Streams are observational: disconnecting does not cancel
-        the Run. Events are persisted and replayable. Connecting after terminal completion replays
-        persisted events and then emits `done` behavior.
+        the Run. Persisted events are ordered by a monotonic per-Run integer sequence and are
+        replayable. Connecting after terminal completion replays persisted events, including terminal
+        `result` then `done`, and then closes.
 
-        `id:` is the per-Run monotonic sequence ID. `Last-Event-ID` resumes from the next event for
-        this Run. If the supplied ID is invalid or belongs to another Run, the API returns
-        `400 invalid_last_event_id`.
+        SSE encodes persisted event IDs as `{runId}:{sequence}` (for example, `run-def456:1`).
+        `Last-Event-ID` resumes after the referenced sequence for the requested Run. Clients may send
+        either a legacy numeric sequence ID such as `1` or a composite `{runId}:{sequence}` ID such as
+        `run-def456:1`. A composite ID whose run ID does not match the requested Run returns
+        `400 invalid_last_event_id`; malformed IDs or IDs that do not identify an event for the
+        requested Run also return `400 invalid_last_event_id`.
 
-        MVP event names are `status`, `assistant`, `thinking`, `tool_call`, `result`, `error`, `done`,
-        and `heartbeat`. `thinking` is configurable and off by default. `heartbeat` is generated for
-        live clients and is not persisted.
+        Persisted/replayable event names are `status`, `assistant`, `thinking`, `tool_call`, `result`,
+        `error`, and `done`. `thinking` is configurable and off by default. `heartbeat` is generated
+        only for live clients, has no persisted sequence ID, and is not stored or replayed.
       parameters:
         - $ref: '#/components/parameters/LastEventId'
       responses:
@@ -270,27 +277,31 @@ paths:
                   Server-Sent Events formatted as lines of `id:`, `event:`, and JSON `data:`.
                   Example:
 
-                  id: 1
+                  id: run-def456:1
                   event: status
                   data: {"status":"RUNNING","phase":"cloning"}
 
-                  id: 2
+                  id: run-def456:2
                   event: assistant
                   data: {"text":"I will inspect the retry code."}
 
-                  id: 3
+                  id: run-def456:3
+                  event: tool_call
+                  data: {"id":"call-1","name":"read","status":"completed","input":{"path":"README.md"},"output":"file contents"}
+
+                  id: run-def456:4
                   event: result
                   data: {"status":"FINISHED","noChanges":false,"commit":{"sha":"0123456789abcdef0123456789abcdef01234567"}}
 
-                  id: 4
+                  id: run-def456:5
                   event: done
-                  data: {"runId":"run-abc123","status":"FINISHED"}
+                  data: {"runId":"run-def456","status":"FINISHED"}
         '400':
           $ref: '#/components/responses/InvalidLastEventIdError'
         '401':
           $ref: '#/components/responses/UnauthorizedError'
         '404':
-          $ref: '#/components/responses/RunNotFoundError'
+          $ref: '#/components/responses/AgentOrRunNotFoundError'
         default:
           $ref: '#/components/responses/DefaultError'
 
@@ -316,7 +327,7 @@ paths:
         '401':
           $ref: '#/components/responses/UnauthorizedError'
         '404':
-          $ref: '#/components/responses/RunNotFoundError'
+          $ref: '#/components/responses/AgentOrRunNotFoundError'
         '409':
           $ref: '#/components/responses/RunNotCancellableError'
         default:
@@ -347,10 +358,20 @@ components:
       name: Last-Event-ID
       in: header
       required: false
-      description: Per-Run SSE sequence ID. When present, replay starts after this event.
+      description: |
+        SSE resume cursor. When present, replay starts after the referenced persisted event for the
+        requested Run. Accepts either a legacy numeric per-Run sequence ID (for example, `1`) or a
+        composite run-scoped SSE ID in the preferred `{runId}:{sequence}` format (for example,
+        `run-def456:1`). Composite IDs for a different Run, malformed IDs, and IDs that do not exist
+        for the requested Run return `400 invalid_last_event_id`.
       schema:
-        type: string
-        pattern: '^\\d+$'
+        oneOf:
+          - type: string
+            pattern: '^\\d+$'
+            example: '1'
+          - type: string
+            pattern: '^run-[A-Za-z0-9_-]+:\\d+$'
+            example: run-def456:1
 
   responses:
     UnauthorizedError:
@@ -408,6 +429,23 @@ components:
                 code: run_not_found
                 message: Run not found
                 retryable: false
+    AgentOrRunNotFoundError:
+      description: Agent or Run was not found. Nested Run item endpoints return `agent_not_found` when `{agentId}` is missing and `run_not_found` when the Agent exists but the Run is absent or not associated with that Agent; collection/create follow-up endpoints normally return `agent_not_found`.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ApiError'
+          examples:
+            agent_not_found:
+              value:
+                code: agent_not_found
+                message: Agent not found
+                retryable: false
+            run_not_found:
+              value:
+                code: run_not_found
+                message: Run not found
+                retryable: false
     AgentBusyError:
       description: Agent already has an active Run.
       content:
@@ -458,11 +496,13 @@ components:
     AgentId:
       type: string
       pattern: '^agent-[A-Za-z0-9_-]+$'
+      description: Server-generated Agent IDs use this pattern. Lookup endpoints may return `404 agent_not_found` for unknown or malformed-looking IDs rather than a separate path validation error.
       example: agent-abc123
 
     RunId:
       type: string
       pattern: '^run-[A-Za-z0-9_-]+$'
+      description: Server-generated Run IDs use this pattern. Lookup endpoints may return `404 run_not_found` or `404 agent_not_found` for unknown or malformed-looking IDs rather than a separate path validation error.
       example: run-def456
 
     Timestamp:
@@ -506,6 +546,23 @@ components:
         - lifecycle
         - git
         - worker
+        - queued
+        - hot_resume
+        - idle_retention
+        - completed
+        - cancelled
+        - stub_execution
+        - error_cleanup
+        - lifecycle_error_cleanup
+        - timeout_cleanup
+        - stopped_cleanup
+        - hot_resume_unhealthy
+        - git_finalization_timeout_grace
+        - git_finalization_timeout_kill
+        - git_clone
+        - git_checkout
+        - session
+        - control_plane
 
     Prompt:
       type: object
@@ -515,7 +572,8 @@ components:
         text:
           type: string
           minLength: 1
-          description: Prompt text for Pi. Prompt images and plan mode are out of scope for MVP.
+          pattern: '\S'
+          description: Prompt text for Pi. Must contain at least one non-whitespace character after trimming. Prompt images and plan mode are out of scope for MVP.
 
     RepoInput:
       type: object
@@ -600,28 +658,10 @@ components:
           example: 14400
 
     Model:
-      description: Frozen Pi model configuration for the Agent. A simple model ID string is sufficient for MVP; servers may also expose structured Pi-native config.
-      oneOf:
-        - type: string
-          minLength: 1
-          example: claude-sonnet-4
-        - $ref: '#/components/schemas/ModelConfigObject'
-
-    ModelConfigObject:
-      type: object
-      required: [id]
-      properties:
-        id:
-          type: string
-          minLength: 1
-          example: claude-sonnet-4
-        provider:
-          type: string
-          example: anthropic
-        options:
-          type: object
-          additionalProperties: true
-      additionalProperties: true
+      type: string
+      minLength: 1
+      description: Pi model ID string for the Agent. Optional on create only when the server has a configured global default model; the resolved model is frozen for the Agent lifetime.
+      example: claude-sonnet-4
 
     RuntimeConfig:
       type: object
@@ -713,7 +753,7 @@ components:
         branchName:
           type: string
           minLength: 1
-          description: Optional explicit branch name. Used exactly as provided; conflicts fail clearly.
+          description: Optional explicit branch name. Used exactly as provided; conflicts fail clearly and may surface as a terminal Run error during branch preparation.
           example: pi/retry-work
         envVars:
           $ref: '#/components/schemas/EnvVars'
@@ -845,6 +885,7 @@ components:
           anyOf:
             - $ref: '#/components/schemas/ApiError'
             - type: 'null'
+          description: Terminal Run error for summary/latest responses, if any. Explicit branch-name conflicts discovered during background execution may appear here with a code such as `git_branch_conflict`.
 
     Run:
       type: object
@@ -884,6 +925,7 @@ components:
           anyOf:
             - $ref: '#/components/schemas/ApiError'
             - type: 'null'
+          description: Terminal Run error, if any. Explicit branch-name conflicts discovered during background execution may appear here with a code such as `git_branch_conflict`.
         sessionPath:
           type: [string, 'null']
           description: Active Pi session path relative to the Agent session root, if known.
@@ -918,6 +960,7 @@ components:
           anyOf:
             - $ref: '#/components/schemas/ApiError'
             - type: 'null'
+          description: Terminal error details for an errored Run, including branch preparation failures such as `git_branch_conflict` for explicit branch-name conflicts.
         gitUncertainty:
           type: [string, 'null']
           description: Diagnostic text for timeout/error during finalization when Git state may be uncertain.
@@ -964,6 +1007,7 @@ components:
           examples:
             - agent_busy
             - run_timeout
+            - git_branch_conflict
             - control_plane_restarted
             - worker_missing_lifecycle_extension
         message:
@@ -978,21 +1022,34 @@ components:
     StreamEventName:
       type: string
       enum: [status, assistant, thinking, tool_call, result, error, done, heartbeat]
+      description: |
+        Public SSE event name. `status`, `assistant`, `thinking`, `tool_call`, `result`, `error`,
+        and `done` are persisted/replayable. `heartbeat` is live-only, has no persisted sequence ID,
+        and is not replayed.
+
+    PersistedStreamEventName:
+      type: string
+      enum: [status, assistant, thinking, tool_call, result, error, done]
+      description: Persisted/replayable stream event names. Live-only `heartbeat` events are excluded.
 
     PersistedStreamEvent:
       type: object
       additionalProperties: false
       required: [id, runId, event, data, createdAt]
-      description: Internal/persisted representation of a simplified stream event. SSE encodes these as `id`, `event`, and JSON `data` lines.
+      description: |
+        Internal/persisted representation of a simplified stream event. Persisted events are ordered
+        by a monotonic per-Run numeric sequence. When emitted over SSE, the public `id:` is encoded as
+        `{runId}:{sequence}` (for example, `run-def456:1`). Live-only `heartbeat` events are not
+        represented here because they are not stored or replayed.
       properties:
         id:
           type: integer
           minimum: 1
-          description: Monotonic per-Run sequence ID.
+          description: Internal monotonic per-Run sequence ID; the public SSE `id:` is `{runId}:{id}`.
         runId:
           $ref: '#/components/schemas/RunId'
         event:
-          $ref: '#/components/schemas/StreamEventName'
+          $ref: '#/components/schemas/PersistedStreamEventName'
         data:
           oneOf:
             - $ref: '#/components/schemas/StatusEventData'
@@ -1001,7 +1058,6 @@ components:
             - $ref: '#/components/schemas/RunResult'
             - $ref: '#/components/schemas/ApiError'
             - $ref: '#/components/schemas/DoneEventData'
-            - $ref: '#/components/schemas/HeartbeatEventData'
         createdAt:
           $ref: '#/components/schemas/Timestamp'
 
@@ -1058,6 +1114,7 @@ components:
     HeartbeatEventData:
       type: object
       additionalProperties: false
+      description: Live-only SSE heartbeat payload. Heartbeats are not persisted and are not replayed.
       properties:
         ts:
           $ref: '#/components/schemas/Timestamp'

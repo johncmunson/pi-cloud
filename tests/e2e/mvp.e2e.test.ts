@@ -67,12 +67,14 @@ describe.skipIf(!runE2e)('MVP live E2E harness', () => {
 
         expect(run.status).toBe('FINISHED');
         const result = asRecord(run.result);
-        expect(result).toMatchObject({ status: 'FINISHED', noChanges: false, branchName });
-        const commitSha = requiredString(result.commitSha, 'run.result.commitSha');
+        expect(result).toMatchObject({ status: 'FINISHED', noChanges: false, branch: { name: branchName } });
+        expect(result).not.toHaveProperty('commitSha');
+        expect(result).not.toHaveProperty('branchName');
+        const commitSha = requiredString(asRecord(result.commit).sha, 'run.result.commit.sha');
         expect(commitSha).toMatch(/^[0-9a-f]{40}$/i);
         expect(streamEvents.map((event) => event.event)).toContain('status');
         expect(streamEvents.map((event) => event.event)).toContain('result');
-        expect(streamEvents.at(-1)).toMatchObject({ event: 'done' });
+        expect(streamEvents.at(-1)).toMatchObject({ event: 'done', data: { runId, status: 'FINISHED' } });
         expect(streamEvents.some((event) => event.event === 'assistant' || event.event === 'tool_call')).toBe(true);
 
         const remoteHead = await remoteBranchHead(config, branchName);
@@ -97,8 +99,9 @@ describe.skipIf(!runE2e)('MVP live E2E harness', () => {
         const run = await waitForTerminalRun(config, agentId, runId);
         expect(run.status).toBe('FINISHED');
         const result = asRecord(run.result);
-        expect(result).toMatchObject({ status: 'FINISHED', noChanges: true, branchName });
-        expect(result.commitSha).toBeUndefined();
+        expect(result).toMatchObject({ status: 'FINISHED', noChanges: true, branch: { name: branchName } });
+        expect(result).not.toHaveProperty('commitSha');
+        expect(result.commit).toBeNull();
       },
     );
   }, defaultTimeoutMs);
@@ -117,7 +120,7 @@ describe.skipIf(!runE2e)('MVP live E2E harness', () => {
       async ({ agentId, runId }) => {
         const firstRun = await waitForTerminalRun(config, agentId, runId);
         expect(firstRun.status).toBe('FINISHED');
-        expect(asRecord(firstRun.result)).toMatchObject({ noChanges: true, branchName });
+        expect(asRecord(firstRun.result)).toMatchObject({ noChanges: true, branch: { name: branchName } });
 
         const followUp = await createFollowUpRun(config, agentId, {
           promptText: `Create a new file named ${safeFileName(branchName)}-followup.txt containing exactly "Pi Cloud E2E cold follow-up ${branchName}". Do not commit or push.`,
@@ -125,8 +128,8 @@ describe.skipIf(!runE2e)('MVP live E2E harness', () => {
         const secondRun = await waitForTerminalRun(config, agentId, followUp.runId);
         expect(secondRun.status).toBe('FINISHED');
         const result = asRecord(secondRun.result);
-        expect(result).toMatchObject({ status: 'FINISHED', noChanges: false, branchName });
-        expect(requiredString(result.commitSha, 'follow-up result commitSha')).toMatch(/^[0-9a-f]{40}$/i);
+        expect(result).toMatchObject({ status: 'FINISHED', noChanges: false, branch: { name: branchName } });
+        expect(requiredString(asRecord(result.commit).sha, 'follow-up result commit.sha')).toMatch(/^[0-9a-f]{40}$/i);
       },
     );
   }, defaultTimeoutMs);
@@ -145,7 +148,7 @@ describe.skipIf(!runE2e)('MVP live E2E harness', () => {
       async ({ agentId, runId }) => {
         const run = await waitForTerminalRun(config, agentId, runId);
         expect(run.status).toBe('FINISHED');
-        expect(asRecord(run.result)).toMatchObject({ status: 'FINISHED', noChanges: false, branchName });
+        expect(asRecord(run.result)).toMatchObject({ status: 'FINISHED', noChanges: false, branch: { name: branchName } });
       },
     );
   }, defaultTimeoutMs);
@@ -163,8 +166,9 @@ describe.skipIf(!runE2e)('MVP live E2E harness', () => {
       },
       async ({ agentId, runId }) => {
         const run = await waitForTerminalRun(config, agentId, runId);
-        expect(run).toMatchObject({ status: 'ERROR', statusReason: 'setup_failed' });
-        expect(asRecord(run.result)).toMatchObject({ status: 'ERROR', statusReason: 'setup_failed' });
+        expect(run.status).toBe('ERROR');
+        expect(run).not.toHaveProperty('statusReason');
+        expect(asRecord(run.result)).toMatchObject({ status: 'ERROR', error: { code: 'setup_failed' } });
       },
     );
   }, defaultTimeoutMs);
@@ -187,9 +191,12 @@ describe.skipIf(!runE2e)('MVP live E2E harness', () => {
         },
         async ({ agentId, runId }) => {
           const run = await waitForTerminalRun(config, agentId, runId);
-          expect(run).toMatchObject({ status: 'ERROR', statusReason: 'git_push_failed' });
-          expect(asRecord(run.result)).toMatchObject({ status: 'ERROR', statusReason: 'git_push_failed' });
-          expect(asRecord(run.result).commitSha).toEqual(expect.stringMatching(/^[0-9a-f]{40}$/i));
+          expect(run.status).toBe('ERROR');
+          expect(run).not.toHaveProperty('statusReason');
+          const result = asRecord(run.result);
+          expect(result).toMatchObject({ status: 'ERROR', error: { code: 'git_push_failed' } });
+          expect(asRecord(result.commit).sha).toEqual(expect.stringMatching(/^[0-9a-f]{40}$/i));
+          expect(result).not.toHaveProperty('commitSha');
         },
       );
     },
@@ -207,8 +214,9 @@ describe.skipIf(!runE2e)('MVP live E2E harness', () => {
 
     try {
       const run = await waitForTerminalRun(config, created.agentId, created.runId);
-      expect(run).toMatchObject({ status: 'ERROR', statusReason: 'git_branch_conflict' });
-      expect(asRecord(run.result)).toMatchObject({ status: 'ERROR', statusReason: 'git_branch_conflict' });
+      expect(run.status).toBe('ERROR');
+      expect(run).not.toHaveProperty('statusReason');
+      expect(asRecord(run.result)).toMatchObject({ status: 'ERROR', error: { code: 'git_branch_conflict' } });
     } finally {
       await deleteAgent(config, created.agentId);
     }
@@ -228,11 +236,13 @@ describe.skipIf(!runE2e)('MVP live E2E harness', () => {
       async ({ agentId, runId }) => {
         await waitForRunStatus(config, agentId, runId, ['CREATING', 'RUNNING']);
         const cancel = await postJson(config, `/v1/agents/${agentId}/runs/${runId}/cancel`, { reason: 'e2e cancellation' });
-        expect(cancel.response.status).toBe(200);
-        expect(asRecord(cancel.body.run)).toMatchObject({ status: 'CANCELLED', statusReason: 'user_cancelled' });
+        expect(cancel.response.status).toBe(202);
+        expect(asRecord(cancel.body.run).status).toBe('CANCELLED');
+        expect(asRecord(cancel.body.run)).not.toHaveProperty('statusReason');
 
         const run = await waitForTerminalRun(config, agentId, runId);
-        expect(run).toMatchObject({ status: 'CANCELLED', statusReason: 'user_cancelled' });
+        expect(run.status).toBe('CANCELLED');
+        expect(run).not.toHaveProperty('statusReason');
       },
     );
   }, defaultTimeoutMs);
@@ -251,8 +261,9 @@ describe.skipIf(!runE2e)('MVP live E2E harness', () => {
       },
       async ({ agentId, runId }) => {
         const run = await waitForTerminalRun(config, agentId, runId);
-        expect(run).toMatchObject({ status: 'ERROR', statusReason: 'run_timeout' });
-        expect(asRecord(run.result)).toMatchObject({ status: 'ERROR', statusReason: 'run_timeout' });
+        expect(run.status).toBe('ERROR');
+        expect(run).not.toHaveProperty('statusReason');
+        expect(asRecord(run.result)).toMatchObject({ status: 'ERROR', error: { code: 'run_timeout' } });
       },
     );
   }, defaultTimeoutMs);
@@ -275,7 +286,9 @@ describe.skipIf(!runE2e)('MVP live E2E harness', () => {
           await runRestartCommand(config);
           await expectHealthy(config);
           const run = await waitForTerminalRun(config, agentId, runId, { tolerateFetchErrors: true });
-          expect(run).toMatchObject({ status: 'ERROR', statusReason: 'control_plane_restarted' });
+          expect(run.status).toBe('ERROR');
+          expect(run).not.toHaveProperty('statusReason');
+          expect(asRecord(run.result)).toMatchObject({ status: 'ERROR', error: { code: 'control_plane_restarted' } });
         },
       );
     },
@@ -429,7 +442,7 @@ async function waitForRunStatus(
   while (Date.now() < deadline) {
     const { response, body } = await getJson(config, `/v1/agents/${agentId}/runs/${runId}`);
     expect(response.status).toBe(200);
-    const run = asRecord(body.run);
+    const run = asRecord(body);
     if (statuses.includes(requiredString(run.status, 'run.status'))) {
       return run;
     }
@@ -453,7 +466,7 @@ async function waitForTerminalRun(
     try {
       const { response, body } = await getJson(config, `/v1/agents/${agentId}/runs/${runId}`);
       if (response.status === 200) {
-        const run = asRecord(body.run);
+        const run = asRecord(body);
         const status = requiredString(run.status, 'run.status');
         if (terminalStatuses.includes(status as TerminalStatus)) {
           return run;

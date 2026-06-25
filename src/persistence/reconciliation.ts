@@ -51,7 +51,7 @@ function appendRestartEvents(
     repositories.runEvents.append({ runId: run.id, eventName: 'result', data: result });
   }
   if (!existingEvents.some((event) => event.eventName === 'done')) {
-    repositories.runEvents.append({ runId: run.id, eventName: 'done', data: { status: 'ERROR' } });
+    repositories.runEvents.append({ runId: run.id, eventName: 'done', data: { runId: run.id, status: 'ERROR' } });
   }
 }
 

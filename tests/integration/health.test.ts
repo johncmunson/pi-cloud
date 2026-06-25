@@ -45,9 +45,8 @@ describe('control plane HTTP server', () => {
     try {
       const response = await fetch(`${runningServer.url}/v1/agents`);
       expect(response.status).toBe(401);
-      expect(await response.json()).toEqual({
-        error: { code: 'unauthorized', message: 'Missing or invalid bearer token', retryable: false },
-      });
+      expect(response.headers.get('www-authenticate')).toBe('Bearer');
+      expect(await response.json()).toEqual({ code: 'unauthorized', message: 'Missing or invalid bearer token', retryable: false });
     } finally {
       await runningServer.close();
       await fs.rm(dataDir, { recursive: true, force: true });

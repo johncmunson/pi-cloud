@@ -35,8 +35,8 @@ const CREATE_AGENT_FIELDS = new Set([
 const CREATE_RUN_FIELDS = new Set(['prompt']);
 const PROMPT_FIELDS = new Set(['text']);
 const REPO_FIELDS = new Set(['url', 'startingRef']);
-const RESOURCE_LIMIT_FIELDS = new Set(['cpus', 'memoryBytes', 'pids', 'runTimeoutSeconds', 'containerIdleTtlSeconds']);
-const CANCEL_FIELDS = new Set(['reason']);
+const RESOURCE_LIMIT_FIELDS = new Set(['cpus', 'memoryMiB', 'pids', 'runTimeoutSeconds', 'containerIdleTtlSeconds']);
+const MIB_BYTES = 1024 * 1024;
 
 export function validateCreateAgentRequest(body: unknown): ValidatedCreateAgentRequest {
   const record = requireObject(body, 'Request body must be a JSON object');
@@ -83,19 +83,6 @@ export function validateCreateRunRequest(body: unknown): ValidatedCreateRunReque
   return {
     promptText: requireNonEmptyString(prompt.text, 'prompt.text'),
   };
-}
-
-export function validateCancelRunRequest(body: unknown): void {
-  if (body === undefined) {
-    return;
-  }
-
-  const record = requireObject(body, 'Request body must be a JSON object');
-  rejectUnsupportedFields(record, CANCEL_FIELDS);
-
-  if (record.reason !== undefined) {
-    optionalNonEmptyString(record.reason, 'reason');
-  }
 }
 
 export function validateGithubRepoUrl(value: string): string {
@@ -193,13 +180,62 @@ function validateResourceLimits(value: unknown): JsonRecord {
 
   const output: JsonRecord = {};
   for (const [name, limitValue] of Object.entries(record)) {
-    const mayBeZero = name === 'containerIdleTtlSeconds';
-    if (typeof limitValue !== 'number' || !Number.isFinite(limitValue) || limitValue < 0 || (!mayBeZero && limitValue === 0)) {
-      throw validationError('validation_error', `resourceLimits.${name} must be ${mayBeZero ? 'a non-negative number' : 'a positive number'}`);
+    switch (name) {
+      case 'cpus':
+        output.cpus = requirePositiveNumber(limitValue, 'resourceLimits.cpus');
+        break;
+      case 'memoryMiB':
+        output.memoryBytes = memoryMiBToBytes(requirePositiveInteger(limitValue, 'resourceLimits.memoryMiB'));
+        break;
+      case 'pids':
+        output.pids = requirePositiveInteger(limitValue, 'resourceLimits.pids');
+        break;
+      case 'runTimeoutSeconds':
+        output.runTimeoutSeconds = requirePositiveInteger(limitValue, 'resourceLimits.runTimeoutSeconds');
+        break;
+      case 'containerIdleTtlSeconds':
+        output.containerIdleTtlSeconds = requireNonNegativeInteger(limitValue, 'resourceLimits.containerIdleTtlSeconds');
+        break;
     }
-
-    output[name] = limitValue;
   }
 
   return output;
+}
+
+function requirePositiveNumber(value: unknown, path: string): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
+    throw validationError('validation_error', `${path} must be a positive number`);
+  }
+
+  return value;
+}
+
+function requirePositiveInteger(value: unknown, path: string): number {
+  const numberValue = requirePositiveNumber(value, path);
+  if (!Number.isSafeInteger(numberValue)) {
+    throw validationError('validation_error', `${path} must be a safe integer`);
+  }
+
+  return numberValue;
+}
+
+function requireNonNegativeInteger(value: unknown, path: string): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
+    throw validationError('validation_error', `${path} must be a non-negative number`);
+  }
+
+  if (!Number.isSafeInteger(value)) {
+    throw validationError('validation_error', `${path} must be a safe integer`);
+  }
+
+  return value;
+}
+
+function memoryMiBToBytes(memoryMiB: number): number {
+  const memoryBytes = memoryMiB * MIB_BYTES;
+  if (!Number.isSafeInteger(memoryBytes)) {
+    throw validationError('validation_error', 'resourceLimits.memoryMiB is too large to safely convert to bytes');
+  }
+
+  return memoryBytes;
 }

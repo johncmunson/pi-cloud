@@ -104,7 +104,9 @@ describe('SQLite persistence', () => {
     try {
       expect(restarted.restartedRunsMarkedErrored).toBe(1);
       expect(restarted.repositories.runs.getById(run.id)).toMatchObject({ status: 'ERROR', statusReason: 'control_plane_restarted' });
-      expect(restarted.repositories.runEvents.listForRun(run.id).map((event) => event.eventName)).toEqual(['error', 'result', 'done']);
+      const events = restarted.repositories.runEvents.listForRun(run.id);
+      expect(events.map((event) => event.eventName)).toEqual(['error', 'result', 'done']);
+      expect(events.find((event) => event.eventName === 'done')?.data).toEqual({ runId: run.id, status: 'ERROR' });
     } finally {
       restarted.close();
       await fs.rm(dataDir, { recursive: true, force: true });

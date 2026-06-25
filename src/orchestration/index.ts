@@ -54,10 +54,12 @@ export interface RunOrchestrator {
   close(): void;
 }
 
+export type CancelRunNotCancellableReason = 'terminal' | 'git_finalization';
+
 export type CancelRunResult =
   | { readonly kind: 'cancelled'; readonly run: RunRecord }
   | { readonly kind: 'not_found' }
-  | { readonly kind: 'not_cancellable'; readonly run: RunRecord };
+  | { readonly kind: 'not_cancellable'; readonly run: RunRecord; readonly reason: CancelRunNotCancellableReason };
 
 export interface StubRunOrchestratorOptions {
   readonly repositories: PersistenceRepositories;
@@ -365,12 +367,12 @@ class RunProcessorOrchestrator implements RunOrchestrator {
     }
 
     if (!isActiveRun(run)) {
-      return { kind: 'not_cancellable', run };
+      return { kind: 'not_cancellable', run, reason: 'terminal' };
     }
 
     const context = this.activeRuns.get(runId);
     if (this.isFinalizationStarted(run, context)) {
-      return { kind: 'not_cancellable', run };
+      return { kind: 'not_cancellable', run, reason: 'git_finalization' };
     }
 
     if (context !== undefined) {
@@ -831,7 +833,7 @@ class RunProcessorOrchestrator implements RunOrchestrator {
       finalization: terminal.finalization,
     });
     this.eventSink.appendStatus(run.id, { status: 'FINISHED', phase: 'completed' });
-    this.eventSink.appendTerminalEvents(run.id, terminal.result, { status: 'FINISHED' });
+    this.eventSink.appendTerminalEvents(run.id, terminal.result, { runId: run.id, status: 'FINISHED' });
   }
 
   private async retainWorkerAfterTerminalError(
@@ -997,7 +999,7 @@ class RunProcessorOrchestrator implements RunOrchestrator {
     if (!this.eventSink.hasEvent(context.runId, 'error')) {
       this.eventSink.appendError(context.runId, error);
     }
-    this.eventSink.appendTerminalEvents(context.runId, result, { status: 'ERROR' });
+    this.eventSink.appendTerminalEvents(context.runId, result, { runId: context.runId, status: 'ERROR' });
     this.activeRuns.delete(context.runId);
 
     return updated;
@@ -1115,7 +1117,7 @@ class RunProcessorOrchestrator implements RunOrchestrator {
     if (!this.eventSink.hasEvent(runId, 'error')) {
       this.eventSink.appendError(runId, error);
     }
-    this.eventSink.appendTerminalEvents(runId, result, { status: 'ERROR' });
+    this.eventSink.appendTerminalEvents(runId, result, { runId, status: 'ERROR' });
 
     return updated;
   }
@@ -1130,7 +1132,7 @@ class RunProcessorOrchestrator implements RunOrchestrator {
       result,
     });
     this.eventSink.appendStatus(runId, { status: 'CANCELLED', phase: 'cancelled' });
-    this.eventSink.appendTerminalEvents(runId, result, { status: 'CANCELLED' });
+    this.eventSink.appendTerminalEvents(runId, result, { runId, status: 'CANCELLED' });
     return cancelled;
   }
 
@@ -1610,7 +1612,7 @@ class StubRunOrchestrator implements RunOrchestrator {
     }
 
     if (!isActiveRun(run)) {
-      return { kind: 'not_cancellable', run };
+      return { kind: 'not_cancellable', run, reason: 'terminal' };
     }
 
     this.clearRunTimers(runId);
@@ -1631,7 +1633,7 @@ class StubRunOrchestrator implements RunOrchestrator {
 
     this.appendEvent(runId, 'status', { status: 'CANCELLED', phase: STUB_PHASE });
     this.appendEvent(runId, 'result', { status: 'CANCELLED', statusReason: 'user_cancelled' });
-    this.appendEvent(runId, 'done', { status: 'CANCELLED' });
+    this.appendEvent(runId, 'done', { runId, status: 'CANCELLED' });
 
     return { kind: 'cancelled', run: cancelled };
   }
@@ -1715,7 +1717,7 @@ class StubRunOrchestrator implements RunOrchestrator {
     this.appendEvent(runId, 'assistant', { text: finalAssistantText });
     this.appendEvent(runId, 'status', { status: 'FINISHED', phase: STUB_PHASE });
     this.appendEvent(runId, 'result', result);
-    this.appendEvent(runId, 'done', { status: 'FINISHED' });
+    this.appendEvent(runId, 'done', { runId, status: 'FINISHED' });
     this.clearRunTimers(runId);
   }
 

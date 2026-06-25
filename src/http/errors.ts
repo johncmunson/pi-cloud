@@ -20,7 +20,7 @@ export class HttpApiError extends Error {
 }
 
 export function sendApiError(res: Response, statusCode: number, payload: ApiErrorPayload): void {
-  res.status(statusCode).json({ error: cleanApiErrorPayload(payload) });
+  res.status(statusCode).json(cleanApiErrorPayload(payload));
 }
 
 export function cleanApiErrorPayload(payload: ApiErrorPayload): ApiErrorPayload {
