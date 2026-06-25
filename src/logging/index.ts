@@ -1,35 +1,35 @@
-import pino, { type Logger } from 'pino';
+import pino, { type Logger } from "pino";
 
-import type { LogLevel } from '../config/index.js';
+import type { LogLevel } from "../config/index.js";
 
 export type AppLogger = Logger;
 
 export interface LoggerOptions {
-  readonly level: LogLevel | 'silent';
+  readonly level: LogLevel | "silent";
 }
 
 const REDACT_PATHS = [
-  'req.headers.authorization',
-  'request.headers.authorization',
-  'headers.authorization',
-  '*.apiToken',
-  '*.encryptionKey',
-  '*.githubToken',
-  '*.token',
-  '*.password',
-  '*.secret',
+  "req.headers.authorization",
+  "request.headers.authorization",
+  "headers.authorization",
+  "*.apiToken",
+  "*.encryptionKey",
+  "*.githubToken",
+  "*.token",
+  "*.password",
+  "*.secret",
 ];
 
 export function createLogger(options: LoggerOptions): AppLogger {
   return pino({
     level: options.level,
     base: {
-      service: 'pi-cloud-control-plane',
+      service: "pi-cloud",
     },
     timestamp: pino.stdTimeFunctions.isoTime,
     redact: {
       paths: REDACT_PATHS,
-      censor: '[redacted]',
+      censor: "[redacted]",
     },
     serializers: {
       err: pino.stdSerializers.err,

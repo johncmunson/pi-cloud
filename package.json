@@ -1,5 +1,5 @@
 {
-  "name": "pi-cloud-control-plane",
+  "name": "pi-cloud",
   "version": "0.1.0",
   "description": "Self-hosted Pi Cloud control plane MVP",
   "type": "module",
@@ -10,7 +10,7 @@
   "scripts": {
     "dev": "tsx watch src/index.ts",
     "build": "tsc -p tsconfig.build.json",
-    "build:control-plane-image": "docker build -t pi-cloud-control-plane:latest .",
+    "build:control-plane-image": "docker build -t pi-cloud:latest .",
     "build:worker": "docker build -f worker-image/Dockerfile -t pi-cloud-worker:latest worker-image",
     "build:images": "npm run build:control-plane-image && npm run build:worker",
     "start": "node dist/index.js",

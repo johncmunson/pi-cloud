@@ -13,7 +13,7 @@ npm run build:images
 Equivalent explicit commands:
 
 ```bash
-docker build -t pi-cloud-control-plane:latest .
+docker build -t pi-cloud:latest .
 docker build -f worker-image/Dockerfile -t pi-cloud-worker:latest worker-image
 ```
 
@@ -36,7 +36,6 @@ The worker image is reproducible from `worker-image/Dockerfile`, carries the com
    ```
 
    Required values:
-
    - `PI_CLOUD_API_TOKEN`: static bearer token for `/v1/*`; at least 8 characters.
    - `PI_CLOUD_ENCRYPTION_KEY`: at least 32 random characters; used to encrypt/decrypt Agent env vars.
 
