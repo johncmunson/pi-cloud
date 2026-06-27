@@ -1,1 +1,2 @@
+- Important docs: `docs/human-authored-docs/`
 - Always prefer pnpm / pnpx as opposed to npm or yarn
