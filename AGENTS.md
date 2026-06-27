@@ -1,0 +1,1 @@
+- Always prefer pnpm / pnpx as opposed to npm or yarn
