@@ -1,3 +1,5 @@
+import path from 'node:path';
+
 import express, { type Express, type NextFunction, type Request, type Response } from 'express';
 import type { Logger } from 'pino';
 
@@ -17,9 +19,10 @@ export interface AppDependencies {
   readonly persistence: InitializedPersistence;
   readonly orchestrator?: RunOrchestrator;
   readonly workerManager?: DockerWorkerManager;
+  readonly frontendPublicDir?: string;
 }
 
-export function createApp({ config, logger, persistence, orchestrator, workerManager }: AppDependencies): Express {
+export function createApp({ config, logger, persistence, orchestrator, workerManager, frontendPublicDir }: AppDependencies): Express {
   const app = express();
   const runOrchestrator = orchestrator ?? createStubRunOrchestrator({ repositories: persistence.repositories, logger });
 
@@ -34,6 +37,10 @@ export function createApp({ config, logger, persistence, orchestrator, workerMan
     orchestrator: runOrchestrator,
     workerManager,
   }));
+
+  if (config.nodeEnv === 'production') {
+    registerFrontendRoutes(app, frontendPublicDir ?? defaultFrontendPublicDir());
+  }
 
   app.use((req: Request, res: Response) => {
     req.log.warn(
@@ -84,6 +91,36 @@ export function createApp({ config, logger, persistence, orchestrator, workerMan
   });
 
   return app;
+}
+
+function registerFrontendRoutes(app: Express, frontendPublicDir: string): void {
+  const indexHtmlPath = path.join(frontendPublicDir, 'index.html');
+
+  app.use(express.static(frontendPublicDir, { index: false }));
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    if (!isFrontendFallbackRequest(req)) {
+      next();
+      return;
+    }
+
+    res.sendFile(indexHtmlPath, (error: Error | undefined) => {
+      if (error !== undefined) {
+        next(error);
+      }
+    });
+  });
+}
+
+function isFrontendFallbackRequest(req: Request): boolean {
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
+    return false;
+  }
+
+  return req.path === '/' || req.path === '/connect' || req.path === '/agents' || req.path.startsWith('/agents/');
+}
+
+function defaultFrontendPublicDir(): string {
+  return path.resolve(process.cwd(), 'dist', 'public');
 }
 
 function isJsonParseError(error: unknown): boolean {

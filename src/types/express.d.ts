@@ -1,8 +1,12 @@
 import type { Logger } from 'pino';
 
-declare module 'express-serve-static-core' {
-  interface Request {
-    id: string;
-    log: Logger;
+declare global {
+  namespace Express {
+    interface Request {
+      id: string;
+      log: Logger;
+    }
   }
 }
+
+export {};

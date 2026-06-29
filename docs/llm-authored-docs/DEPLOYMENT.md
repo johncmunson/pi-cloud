@@ -7,7 +7,7 @@ This document is the repeatable packaging/deployment path for the MVP control pl
 Build both images locally:
 
 ```bash
-npm run build:images
+pnpm build:images
 ```
 
 Equivalent explicit commands:
@@ -22,6 +22,8 @@ The control-plane image:
 - runs `node dist/index.js` with `NODE_ENV=production`,
 - exposes only port `3000`,
 - declares `/var/lib/pi-cloud` as its only volume,
+- includes compiled backend files in `dist/` and frontend SPA assets in `dist/public`,
+- serves `/healthz`, `/v1/*`, and frontend routes from one origin in production,
 - includes a `/healthz` Docker healthcheck.
 
 The worker image is reproducible from `worker-image/Dockerfile`, carries the compatibility labels `io.pi-cloud.worker=true` and `io.pi-cloud.worker.protocol=1`, runs as UID/GID `10001`, and bakes the lifecycle extension into `/home/pi-cloud/.pi/agent/extensions/pi-cloud-lifecycle/index.ts`.
@@ -106,7 +108,7 @@ The live E2E smoke suite is opt-in and runs against a deployed control plane:
 ```bash
 cp .env.e2e.example .env.e2e
 editor .env.e2e
-npm run test:e2e
+pnpm test:e2e
 ```
 
 Set at least:

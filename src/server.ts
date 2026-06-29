@@ -28,6 +28,7 @@ export interface StartServerOptions {
   }) => RunOrchestrator;
   readonly workerManager?: DockerWorkerManager;
   readonly reconcileWorkers?: boolean;
+  readonly frontendPublicDir?: string;
 }
 
 export async function startServer(config: AppConfig, logger: Logger, options: StartServerOptions = {}): Promise<RunningServer> {
@@ -57,7 +58,7 @@ export async function startServer(config: AppConfig, logger: Logger, options: St
     workerManager,
     logger,
   });
-  const app = createApp({ config, logger, persistence, orchestrator, workerManager });
+  const app = createApp({ config, logger, persistence, orchestrator, workerManager, frontendPublicDir: options.frontendPublicDir });
   const server = http.createServer(app);
 
   try {

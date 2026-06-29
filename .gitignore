@@ -5,4 +5,5 @@ coverage/
 .env.e2e
 .data/
 data/
+.logs/
 *.log
